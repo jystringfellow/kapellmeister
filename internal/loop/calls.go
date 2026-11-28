@@ -203,7 +203,8 @@ func (e *Engine) playCalls(ctx context.Context, spec ScoreStep, round int, chair
 		suffix = fmt.Sprintf("-%d", round)
 	}
 	index := e.rel(spec.Name + suffix + ".index.md")
-	if err := os.WriteFile(filepath.Join(e.Config.Worktree, index), nil, 0600); err != nil {
+	runDir := filepath.Dir(filepath.Join(e.Config.Worktree, index))
+	if err := e.writeRunFile(index, nil, 0600); err != nil {
 		return "", err
 	}
 	kept := []string{index}
@@ -269,6 +270,9 @@ func (e *Engine) playCalls(ctx context.Context, spec ScoreStep, round int, chair
 				return strings.Fields(out)
 			}
 		}
+		if err := e.clearRunPath(path); err != nil {
+			return "", err
+		}
 		if spec.Writes == "reply" {
 			errs, guardErr := e.readOnlySteps(ctx, []Step{lead})
 			if guardErr != nil {
@@ -303,7 +307,7 @@ func (e *Engine) playCalls(ctx context.Context, spec ScoreStep, round int, chair
 		for i, request := range requests {
 			base := fmt.Sprintf("%s.turn-%d.request-%d%s", spec.Name, turn, i+1, suffix)
 			briefPath, replyPath := e.rel(base+".brief.md"), e.rel(base+".md")
-			if err := os.WriteFile(filepath.Join(e.Config.Worktree, briefPath), []byte(request.Brief), 0600); err != nil {
+			if err := e.writeRunFile(briefPath, []byte(request.Brief), 0600); err != nil {
 				return "", err
 			}
 			kept = append(kept, briefPath)
@@ -343,11 +347,20 @@ func (e *Engine) playCalls(ctx context.Context, spec ScoreStep, round int, chair
 				if indexErr != nil {
 					return "", indexErr
 				}
-				files := e.readRunFiles(kept)
+				if err := e.clearRunPath(step.ReplyPath); err != nil {
+					return "", err
+				}
+				files, err := e.readRunFiles(kept)
+				if err != nil {
+					return "", fmt.Errorf("read km's run files before request %d: %w", step.Request, err)
+				}
 				_, reqErr := e.step(ctx, step)
 				reqErr, err = e.guardRequest(snapshot, head, step, reqErr)
 				if err != nil {
 					return "", err
+				}
+				if info, err := os.Lstat(runDir); err != nil || !info.IsDir() {
+					return "", e.recordRunDirectoryLost(step)
 				}
 				changed, err := e.restoreRunFiles(files)
 				if err != nil {
@@ -491,30 +504,45 @@ func quotedText(s string) string {
 	return quoted[1 : len(quoted)-1]
 }
 
-func (e *Engine) readRunFiles(paths []string) map[string][]byte {
-	files := map[string][]byte{}
-	for _, rel := range paths {
-		if data, err := os.ReadFile(filepath.Join(e.Config.Worktree, rel)); err == nil {
-			files[rel] = data
-		}
-	}
-	return files
+type runFile struct {
+	data []byte
+	mode os.FileMode
 }
 
-func (e *Engine) restoreRunFiles(files map[string][]byte) ([]string, error) {
+func (e *Engine) readRunFiles(paths []string) (map[string]runFile, error) {
+	files := map[string]runFile{}
+	for _, rel := range paths {
+		path := filepath.Join(e.Config.Worktree, rel)
+		info, err := os.Lstat(path)
+		if err != nil {
+			return nil, err
+		}
+		if !info.Mode().IsRegular() {
+			return nil, fmt.Errorf("%s is not a regular file", rel)
+		}
+		data, err := os.ReadFile(path)
+		if err != nil {
+			return nil, err
+		}
+		files[rel] = runFile{data: data, mode: info.Mode().Perm()}
+	}
+	return files, nil
+}
+
+func (e *Engine) restoreRunFiles(files map[string]runFile) ([]string, error) {
 	var changed []string
 	for rel, want := range files {
 		path := filepath.Join(e.Config.Worktree, rel)
-		if got, err := os.ReadFile(path); err == nil && bytes.Equal(got, want) {
-			continue
+		info, err := os.Lstat(path)
+		if err == nil && info.Mode().IsRegular() && info.Mode().Perm() == want.mode {
+			if got, readErr := os.ReadFile(path); readErr == nil && bytes.Equal(got, want.data) {
+				continue
+			}
 		}
-		if err := os.RemoveAll(path); err != nil {
+		if err := e.clearRunPath(rel); err != nil {
 			return nil, err
 		}
-		if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
-			return nil, err
-		}
-		if err := os.WriteFile(path, want, 0600); err != nil {
+		if err := e.writeRunFile(rel, want.data, want.mode); err != nil {
 			return nil, err
 		}
 		changed = append(changed, rel)
@@ -523,12 +551,48 @@ func (e *Engine) restoreRunFiles(files map[string][]byte) ([]string, error) {
 	return changed, nil
 }
 
+func (e *Engine) clearRunPath(rel string) error {
+	path := filepath.Join(e.Config.Worktree, rel)
+	if _, err := os.Lstat(path); errors.Is(err, os.ErrNotExist) {
+		return nil
+	} else if err != nil {
+		return err
+	}
+	return os.Remove(path)
+}
+
+func (e *Engine) writeRunFile(rel string, data []byte, mode os.FileMode) error {
+	if err := e.clearRunPath(rel); err != nil {
+		return err
+	}
+	path := filepath.Join(e.Config.Worktree, rel)
+	file, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, mode)
+	if err != nil {
+		return err
+	}
+	_, err = file.Write(data)
+	if closeErr := file.Close(); err == nil {
+		err = closeErr
+	}
+	if err == nil {
+		err = os.Chmod(path, mode)
+	}
+	return err
+}
+
+func (e *Engine) recordRunDirectoryLost(step Step) error {
+	chair := step.Chair
+	who := requestChair(step)
+	e.record(Record{RunID: e.Config.RunID, Step: "restore", Round: step.Round, Turn: step.Turn, Request: step.Request, RequestedBy: step.RequestedBy, ChairName: step.ChairName, Chair: &chair, Error: "run directory removed or replaced", Detail: who + ": removed or replaced the run directory; nothing restored; step failed"})
+	return fmt.Errorf("request %d by %s removed or replaced the run directory; nothing restored", step.Request, who)
+}
+
 func (e *Engine) recordRunFilesRestore(step Step, changed []string) error {
 	chair := step.Chair
 	who := requestChair(step)
 	more := max(0, len(changed)-10)
 	paths := changed[:min(10, len(changed))]
-	e.restores = append(e.restores, Restore{Step: step.Name, Round: step.Round, Chairs: []string{who}, Paths: paths, PathsMore: more, Outcome: "request failed"})
+	e.restores = append(e.restores, Restore{Step: step.Name, Round: step.Round, Chairs: []string{who}, Paths: paths, PathsMore: more, Outcome: "request failed", RunFiles: true})
 	e.record(Record{RunID: e.Config.RunID, Step: "restore", Round: step.Round, Turn: step.Turn, Request: step.Request, RequestedBy: step.RequestedBy, ChairName: step.ChairName, Chair: &chair, Paths: paths, PathsMore: more, Restored: true, Error: "run files modified", Detail: who + ": changed km's run files; restored; request failed"})
 	e.progress("  %s changed km's run files: %s; restored", who, strings.Join(paths, ", "))
 	return errors.New("changed km's run files; restored")
