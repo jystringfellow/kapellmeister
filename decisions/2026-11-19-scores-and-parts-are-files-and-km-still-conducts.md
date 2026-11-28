@@ -6,6 +6,7 @@ written. Three things do not change:
 
 - **km conducts.** km runs every step and picks the next one from the score. No chair chooses a
   step or messages another chair.
+  See [the calls amendment](2026-11-28-a-lead-may-request-declared-parts-and-km-plays-them.md).
 - **Files are the whole handoff.** A step gets what it needs from files km names. No run depends on
   what a session remembers.
 - **Today's workflow is the default score**, built into the binary. Under it nothing a caller sees
