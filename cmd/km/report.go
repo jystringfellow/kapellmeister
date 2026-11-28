@@ -273,9 +273,11 @@ func readReportRun(dir *os.File, hasResult, hasTelemetry, hasCurrent, hasConfig 
 		run.EnsembleSource, run.Why = recorded.EnsembleSource, recorded.Why
 		run.SeatsChanged, run.ProvidersLost = recorded.SeatsChanged, recorded.ProvidersLost
 		run.Command = recorded.Command
-		run.Restores = len(recorded.Restores)
 		run.VerifyRetried = recorded.VerifyRetried
 		for _, restore := range recorded.Restores {
+			if restore.Outcome != "restore failed" {
+				run.Restores++
+			}
 			if restore.Outcome == "retried" {
 				run.Retries++
 			}

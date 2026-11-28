@@ -1032,7 +1032,7 @@ Before a request turn km checkpoints the worktree and tells each called chair th
 how to run `git diff` against the preceding checkpoint. For an editing lead, km marks new files
 intent-to-add at checkpoints. Request briefs are quoted without substitution; requests in a turn
 run one at a time, on fresh terminals, round robin over each part's chairs. A failed request is
-listed to the lead; if a chair edits, commits or switches branches, its request fails and km restores the worktree, index and HEAD. The lead is told only that the request changed the worktree or moved HEAD; the paths and refs are in the `restore` record. If the restore fails, or the run directory is gone after a request, the step fails naming the chair. km does not guard ignored files, git config, stashes, or refs other than HEAD: every worktree of a repository shares its refs, so km cannot tell a chair's change from another worktree's and must not undo it. The run directory holds
+listed to the lead; if a chair edits, commits or switches branches, its request fails and km restores the worktree, index and HEAD. The lead is told only that the request changed the worktree or moved HEAD; the paths and refs are in the `restore` record. If the restore fails, the step fails naming the chair. km also keeps its own run files for the step (the index, briefs, lead turn files and accepted replies); a request that changes or removes one fails with "changed km's run files; restored", and km writes its copy back. km does not guard ignored files, git config, stashes, or refs other than HEAD: every worktree of a repository shares its refs, so km cannot tell a chair's change from another worktree's and must not undo it. The run directory holds
 `STEP.turn-T[-ROUND].md`, `STEP.turn-T.request-I[-ROUND].brief.md`, corresponding request reply
 files, and `STEP[-ROUND].index.md`. The index records each request's chair and brief at dispatch, then its reply or failure at completion; a request refused on the last turn gets a single line with no chair. The next prompt names the index and only the previous turn's results. `km play` does not play calls
 yet; `km tune` uses its own fixed loop.
@@ -2887,7 +2887,9 @@ A worktree recovery adds a `restore` record naming the chair or group, up to ten
 paths with a remaining count, and whether the work was restored. Retried step records have
 `retry: 1`. Progress names the changes and announces the restoration and retry.
 `result.json` keeps a `restores` list with the step, round, chairs, paths and outcome
-(`retried`, `failed` or `request failed`); foreground summaries and `km wait` show the restoration and retry.
+(`retried`, `failed`, `request failed` or `restore failed`); foreground summaries and `km wait` show the restoration and retry.
+A `restore failed` entry also names the directory holding the saved work in `saved`; it is printed as
+work NOT restored and is left out of the report's `restored` count.
 A signal adds an `interrupted` record naming the signal. A signalled test step after gate approval
 also adds `unverified`, recording that the tester did not finish and the gate's approval stands
 unverified.
