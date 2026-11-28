@@ -11,6 +11,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"unicode"
 )
@@ -133,13 +134,17 @@ func parseRequests(reply string, allowed []string, limit int) ([]leadRequest, er
 		if !hasPart || bytes.Equal(part, []byte("null")) || json.Unmarshal(part, &request.Part) != nil || !slices.Contains(allowed, request.Part) {
 			return nil, fmt.Errorf("request %d has invalid part", i+1)
 		}
-		if !hasBrief || bytes.Equal(brief, []byte("null")) || json.Unmarshal(brief, &request.Brief) != nil || strings.TrimSpace(request.Brief) == "" || len(request.Brief) > 32768 {
+		if !hasBrief || bytes.Equal(brief, []byte("null")) || json.Unmarshal(brief, &request.Brief) != nil {
 			return nil, fmt.Errorf("request %d has invalid brief", i+1)
 		}
+		request.Brief = strings.ReplaceAll(request.Brief, "\r\n", "\n")
 		for _, r := range request.Brief {
 			if unicode.IsControl(r) && r != '\n' && r != '\t' {
-				return nil, fmt.Errorf("request %d has invalid brief", i+1)
+				return nil, fmt.Errorf("request %d has invalid brief: control character %U; only newline and tab are allowed", i+1, r)
 			}
+		}
+		if strings.TrimSpace(request.Brief) == "" || len(request.Brief) > 32768 {
+			return nil, fmt.Errorf("request %d has invalid brief", i+1)
 		}
 		requests = append(requests, request)
 	}
@@ -201,6 +206,7 @@ func (e *Engine) playCalls(ctx context.Context, spec ScoreStep, round int, chair
 	if err := os.WriteFile(filepath.Join(e.Config.Worktree, index), nil, 0600); err != nil {
 		return "", err
 	}
+	kept := []string{index}
 	var indexErr error
 	appendIndex := func(line string) {
 		if indexErr != nil {
@@ -279,6 +285,7 @@ func (e *Engine) playCalls(ctx context.Context, spec ScoreStep, round int, chair
 		if err != nil {
 			return "", err
 		}
+		kept = append(kept, path)
 		if len(requests) == 0 {
 			return path, nil
 		}
@@ -299,6 +306,7 @@ func (e *Engine) playCalls(ctx context.Context, spec ScoreStep, round int, chair
 			if err := os.WriteFile(filepath.Join(e.Config.Worktree, briefPath), []byte(request.Brief), 0600); err != nil {
 				return "", err
 			}
+			kept = append(kept, briefPath)
 			if last {
 				lines[i] = fmt.Sprintf("turn=%d request=%d part=%s brief=%s refused=turn limit reached", turn, i+1, request.Part, briefPath)
 				e.record(Record{RunID: e.Config.RunID, Round: round, Step: "request-refused", Turn: turn, RequestedBy: spec.Name, Request: i + 1, Part: request.Part, Detail: "turn limit reached"})
@@ -335,10 +343,20 @@ func (e *Engine) playCalls(ctx context.Context, spec ScoreStep, round int, chair
 				if indexErr != nil {
 					return "", indexErr
 				}
+				files := e.readRunFiles(kept)
 				_, reqErr := e.step(ctx, step)
 				reqErr, err = e.guardRequest(snapshot, head, step, reqErr)
 				if err != nil {
 					return "", err
+				}
+				changed, err := e.restoreRunFiles(files)
+				if err != nil {
+					return "", fmt.Errorf("request %d by %s changed km's run files: %w", step.Request, requestChair(step), err)
+				}
+				if len(changed) > 0 {
+					reqErr = e.recordRunFilesRestore(step, changed)
+				} else if reqErr == nil {
+					kept = append(kept, step.ReplyPath)
 				}
 				line := fmt.Sprintf("turn=%d request=%d part=%s chair=%s", step.Turn, step.Request, step.PartName, firstSet(step.Chair.Address, step.Chair.String()))
 				if reqErr != nil {
@@ -412,7 +430,7 @@ func (e *Engine) checkLeadHead(spec ScoreStep, round, turn int, before headState
 			return ancestorErr
 		}
 	}
-	err = fmt.Errorf("lead HEAD moved from %s (%s) to %s (%s)", before.Commit, before.Ref, after.Commit, after.Ref)
+	err = fmt.Errorf("lead HEAD moved from %s (%s) to %s (%s)", before.Commit, quotedText(before.Ref), after.Commit, quotedText(after.Ref))
 	e.record(Record{RunID: e.Config.RunID, Step: spec.Name, Round: round, Turn: turn, Error: err.Error()})
 	return err
 }
@@ -434,21 +452,86 @@ func (e *Engine) guardRequest(snapshot *workSnapshot, before headState, step Ste
 		}
 	}
 	chair := step.Chair
-	who := strings.TrimSpace(step.ChairName + " " + chair.String())
-	if err := e.restoreHead(before); err != nil {
-		e.keepSnapshot = true
-		return nil, fmt.Errorf("restore HEAD: %w; saved work tree %s is in %s", err, snapshot.Tree, snapshot.Dir)
+	who := requestChair(step)
+	change := "changed the worktree"
+	if after != before {
+		change = fmt.Sprintf("moved HEAD from %s (%s) to %s (%s)", before.Commit, quotedText(before.Ref), after.Commit, quotedText(after.Ref))
 	}
-	if err := e.restoreSnapshot(snapshot); err != nil {
-		return nil, err
+	restore := Record{RunID: e.Config.RunID, Step: "restore", Round: step.Round, Turn: step.Turn, Request: step.Request, RequestedBy: step.RequestedBy, ChairName: step.ChairName, Chair: &chair, Paths: paths, PathsMore: more, TreeChanged: true, Error: "worktree modified"}
+	restoreErr := e.restoreHead(before)
+	if restoreErr != nil {
+		e.keepSnapshot = true
+		restoreErr = fmt.Errorf("restore HEAD: %w; saved work tree %s is in %s", restoreErr, snapshot.Tree, snapshot.Dir)
+	} else {
+		restoreErr = e.restoreSnapshot(snapshot)
+	}
+	if restoreErr != nil {
+		e.restores = append(e.restores, Restore{Step: step.Name, Round: step.Round, Chairs: []string{who}, Paths: paths, PathsMore: more, Outcome: "restore failed", Saved: snapshot.Dir})
+		restore.Detail = who + ": " + change + "; work not restored; saved in " + snapshot.Dir + "; step failed"
+		e.record(restore)
+		return nil, fmt.Errorf("request %d by %s %s: %w", step.Request, who, change, restoreErr)
 	}
 	e.restores = append(e.restores, Restore{Step: step.Name, Round: step.Round, Chairs: []string{who}, Paths: paths, PathsMore: more, Outcome: "request failed"})
-	e.record(Record{RunID: e.Config.RunID, Step: "restore", Round: step.Round, Turn: step.Turn, Request: step.Request, RequestedBy: step.RequestedBy, ChairName: step.ChairName, Chair: &chair, Paths: paths, PathsMore: more, Restored: true, TreeChanged: true, Error: "worktree modified", Detail: who + ": work restored; request failed"})
-	e.progress("  %s changed the worktree: %s; work restored", who, strings.Join(paths, ", "))
+	restore.Restored = true
+	restore.Detail = who + ": " + change + "; work restored; request failed"
+	e.record(restore)
+	e.progress("  %s %s: %s; work restored", who, change, strings.Join(paths, ", "))
 	if after != before {
-		return fmt.Errorf("moved HEAD from %s (%s) to %s (%s); work restored", before.Commit, before.Ref, after.Commit, after.Ref), nil
+		return errors.New("moved HEAD; work restored"), nil
 	}
-	return fmt.Errorf("changed the worktree: %s; work restored", strings.Join(paths, ", ")), nil
+	return errors.New("changed the worktree; work restored"), nil
+}
+
+func requestChair(step Step) string {
+	return strings.TrimSpace(step.ChairName + " " + step.Chair.String())
+}
+
+func quotedText(s string) string {
+	quoted := strconv.Quote(s)
+	return quoted[1 : len(quoted)-1]
+}
+
+func (e *Engine) readRunFiles(paths []string) map[string][]byte {
+	files := map[string][]byte{}
+	for _, rel := range paths {
+		if data, err := os.ReadFile(filepath.Join(e.Config.Worktree, rel)); err == nil {
+			files[rel] = data
+		}
+	}
+	return files
+}
+
+func (e *Engine) restoreRunFiles(files map[string][]byte) ([]string, error) {
+	var changed []string
+	for rel, want := range files {
+		path := filepath.Join(e.Config.Worktree, rel)
+		if got, err := os.ReadFile(path); err == nil && bytes.Equal(got, want) {
+			continue
+		}
+		if err := os.RemoveAll(path); err != nil {
+			return nil, err
+		}
+		if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+			return nil, err
+		}
+		if err := os.WriteFile(path, want, 0600); err != nil {
+			return nil, err
+		}
+		changed = append(changed, rel)
+	}
+	slices.Sort(changed)
+	return changed, nil
+}
+
+func (e *Engine) recordRunFilesRestore(step Step, changed []string) error {
+	chair := step.Chair
+	who := requestChair(step)
+	more := max(0, len(changed)-10)
+	paths := changed[:min(10, len(changed))]
+	e.restores = append(e.restores, Restore{Step: step.Name, Round: step.Round, Chairs: []string{who}, Paths: paths, PathsMore: more, Outcome: "request failed"})
+	e.record(Record{RunID: e.Config.RunID, Step: "restore", Round: step.Round, Turn: step.Turn, Request: step.Request, RequestedBy: step.RequestedBy, ChairName: step.ChairName, Chair: &chair, Paths: paths, PathsMore: more, Restored: true, Error: "run files modified", Detail: who + ": changed km's run files; restored; request failed"})
+	e.progress("  %s changed km's run files: %s; restored", who, strings.Join(paths, ", "))
+	return errors.New("changed km's run files; restored")
 }
 
 func callsNudge(last, message bool) string {

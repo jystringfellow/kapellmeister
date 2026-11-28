@@ -12,4 +12,6 @@ Matching a native subagent run exactly is not the goal.
 
 km plays requests one at a time: a shared worktree cannot reliably attribute a change while two play. Parallel play and a separate worktree per request were not chosen.
 
+The guard covers HEAD, the index and files git does not ignore. It does not cover ignored files, git config, stashes or other refs. Comparing and restoring refs was not chosen: every worktree of a repository shares them, so a restore could undo another worktree's change.
+
 See [the decision allowing an opt-in committing lead](2026-11-28-a-score-may-let-a-calls-lead-commit.md).

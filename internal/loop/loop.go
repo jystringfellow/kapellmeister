@@ -278,6 +278,7 @@ type Restore struct {
 	Paths     []string `json:"paths"`
 	PathsMore int      `json:"paths_more,omitempty"`
 	Outcome   string   `json:"outcome"`
+	Saved     string   `json:"saved,omitempty"`
 }
 
 type VerifyRetry struct {

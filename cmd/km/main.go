@@ -1959,7 +1959,7 @@ func prepareScratch(stateDir, runID string) (string, error) {
 func printOutcome(w io.Writer, s ensembleSummary) {
 	line := fmt.Sprintf("%s after %d round(s) in %s", s.Outcome, s.Rounds, (time.Duration(s.DurationMS) * time.Millisecond).Round(time.Second))
 	if s.Reason != "" {
-		line += ": " + s.Reason
+		line += ": " + plain(s.Reason)
 	}
 	fmt.Fprintln(w, "\n"+line)
 	if len(s.MeasurementsNotRun) > 0 {
@@ -2119,6 +2119,10 @@ func printRestores(w io.Writer, restores []loop.Restore) {
 		more := ""
 		if r.PathsMore > 0 {
 			more = fmt.Sprintf(" (+%d more)", r.PathsMore)
+		}
+		if r.Outcome == "restore failed" {
+			fmt.Fprintf(w, "  not restored  %s[%d] %s: %d paths changed (%s)%s, work NOT restored; saved in %s, step failed\n", r.Step, r.Round, strings.Join(r.Chairs, ", "), len(r.Paths)+r.PathsMore, strings.Join(r.Paths, ", "), more, r.Saved)
+			continue
 		}
 		fmt.Fprintf(w, "  restored  %s[%d] %s: %d paths changed (%s)%s, work restored, %s\n", r.Step, r.Round, strings.Join(r.Chairs, ", "), len(r.Paths)+r.PathsMore, strings.Join(r.Paths, ", "), more, outcome)
 	}

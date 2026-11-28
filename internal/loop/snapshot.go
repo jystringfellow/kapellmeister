@@ -218,7 +218,7 @@ func removeEmptySnapshotDirs(path string) error {
 	}
 	for _, entry := range entries {
 		if !entry.IsDir() {
-			return fmt.Errorf("ignored file obstructs restore: %s", filepath.Join(path, entry.Name()))
+			return fmt.Errorf("ignored file obstructs restore: %q", filepath.Join(path, entry.Name()))
 		}
 		if err := removeEmptySnapshotDirs(filepath.Join(path, entry.Name())); err != nil {
 			return err
