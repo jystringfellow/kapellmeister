@@ -193,16 +193,29 @@ func TestADisappearingTerminalClearsItsBlocker(t *testing.T) {
 }
 
 func TestConcurrentClassifiersSharingADescriptionIncludeEveryChairName(t *testing.T) {
-	var progress bytes.Buffer
+	var progress, records bytes.Buffer
 	w := &fakeWatcher{terminals: []WatchedTerminal{{ID: "t", Status: "waiting_user_answer", Description: "classifier"}}, screens: map[string]string{}}
-	e := &Engine{Watcher: w, Progress: &progress}
+	e := &Engine{Watcher: w, Progress: &progress, Records: &records}
 	a := e.watchStep(Step{Name: "classify-review", Round: 1, ChairName: "reviewer-1", Label: "classifier"})
-	defer a()
 	b := e.watchStep(Step{Name: "classify-review", Round: 1, ChairName: "reviewer-2", Label: "classifier"})
-	defer b()
 	e.pollBlockers(context.Background())
 	if !strings.Contains(progress.String(), "blocked: classify-review[1] reviewer-1/reviewer-2 —") {
 		t.Fatalf("progress=%q", progress.String())
+	}
+	a()
+	b()
+	dec := json.NewDecoder(&records)
+	for _, event := range []string{"blocked", "unblocked"} {
+		var rec map[string]any
+		if err := dec.Decode(&rec); err != nil {
+			t.Fatal(err)
+		}
+		if rec["step"] != event || rec["chair_name"] != "reviewer-1/reviewer-2" || rec["part"] != "classifier" {
+			t.Fatalf("record = %v", rec)
+		}
+		if _, ok := rec["chair"]; ok {
+			t.Fatalf("unexpected chair: %v", rec)
+		}
 	}
 }
 
@@ -250,5 +263,24 @@ func TestAWaitingTerminalWithoutAPermissionDialogIsReportedAsWaitingForAnAnswer(
 	finish()
 	if want := "  blocked: plan planner — waiting for an answer — attach with tmux attach -t cao-run\n  unblocked: plan planner\n"; progress.String() != want {
 		t.Fatalf("progress = %q", progress.String())
+	}
+}
+
+func TestBlockedRequestRecordsTheDispatchedChair(t *testing.T) {
+	var records bytes.Buffer
+	w := &fakeWatcher{terminals: []WatchedTerminal{{ID: "stuck", Description: "request", Status: "waiting_user_answer"}}, screens: map[string]string{}}
+	e := &Engine{Watcher: w, Records: &records, Score: Score{Steps: []ScoreStep{{Name: "lead", Part: "leader"}}}}
+	finish := e.watchStep(Step{Name: "lead", PartName: "critic", RequestedBy: "lead", ChairName: "critic-1", Chair: Chair{Address: "s.two@e"}, Label: "request"})
+	e.pollBlockers(context.Background())
+	finish()
+	dec := json.NewDecoder(&records)
+	for _, event := range []string{"blocked", "unblocked"} {
+		var rec Record
+		if err := dec.Decode(&rec); err != nil {
+			t.Fatal(err)
+		}
+		if rec.Step != event || rec.Part != "critic" || rec.Chair == nil || rec.Chair.Address != "s.two@e" || rec.ChairName != "critic-1" || rec.BlockedStep != "lead" {
+			t.Fatalf("record = %+v", rec)
+		}
 	}
 }

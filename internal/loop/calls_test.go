@@ -1,0 +1,783 @@
+package loop
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
+	"os"
+	"path/filepath"
+	"regexp"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+)
+
+func TestLeadPlaysTwoTurnsOfParallelRequestsWithChairAddressesAndCheckpoints(t *testing.T) {
+	e, f := otherScoreEngine(t)
+	e.Score.Parts = append(e.Score.Parts, Part{Name: "critic", Memory: MemoryFresh})
+	e.Score.Steps = []ScoreStep{{Name: "draft", Kind: KindProduce, Part: "drafter", Calls: []string{"critic"}, Turns: 3, Requests: 3, Exits: []Exit{{Name: "done", To: Approved}}}}
+	e.Config.Chairs.Parts["critic"] = []Chair{{Provider: "p", Profile: "x", Address: "s.one@e"}, {Provider: "p", Profile: "x", Address: "s.two@e"}}
+	var records bytes.Buffer
+	e.Records = &records
+	var entered [2]atomic.Int32
+	ready := []chan struct{}{make(chan struct{}), make(chan struct{})}
+	var finished atomic.Bool
+	verifies := 0
+	e.Verify = func(ctx context.Context, dir string) (VerifyResult, error) {
+		verifies++
+		if verifies > 1 && !finished.Load() {
+			t.Error("verify ran before the lead finished")
+		}
+		return passing(ctx, dir)
+	}
+	f.contextActions = map[string]func(context.Context, Step) error{"draft": func(ctx context.Context, s Step) error {
+		if s.Request > 0 {
+			index, err := os.ReadFile(filepath.Join(s.Dir, ".kapellmeister/runs/r1/draft-1.index.md"))
+			if err != nil || !strings.Contains(string(index), fmt.Sprintf("turn=%d request=%d part=critic chair=%s brief=", s.Turn, s.Request, s.Chair.Address)) {
+				return fmt.Errorf("dispatch missing from index: %s: %v", index, err)
+			}
+			if entered[s.Turn-1].Add(1) == 3 {
+				close(ready[s.Turn-1])
+			}
+			select {
+			case <-ready[s.Turn-1]:
+			case <-ctx.Done():
+				return ctx.Err()
+			}
+			command := regexp.MustCompile("`git diff ([0-9a-f]+)`").FindStringSubmatch(s.Prompt)
+			if len(command) != 2 {
+				return fmt.Errorf("no checkpoint diff in prompt: %s", s.Prompt)
+			}
+			diff, err := e.gitOutput("diff", command[1])
+			if err != nil || !strings.Contains(diff, fmt.Sprintf("+turn %d", s.Turn)) || (s.Turn == 2 && strings.Contains(diff, "+turn 1")) {
+				return fmt.Errorf("turn %d checkpoint diff = %q: %v", s.Turn, diff, err)
+			}
+			f.write(s.ReplyPath, "critique")
+			return nil
+		}
+		if s.Turn == 3 {
+			finished.Store(true)
+			f.write(s.ReplyPath, "```km-requests\n[]\n```")
+			return nil
+		}
+		if err := os.WriteFile(filepath.Join(s.Dir, fmt.Sprintf("lead-added-%d", s.Turn)), []byte(fmt.Sprintf("turn %d\n", s.Turn)), 0600); err != nil {
+			return err
+		}
+		f.write(s.ReplyPath, "```km-requests\n[{\"part\":\"critic\",\"brief\":\"one\"},{\"part\":\"critic\",\"brief\":\"two\"},{\"part\":\"critic\",\"brief\":\"three\"}]\n```")
+		return nil
+	}}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	result, err := e.Run(ctx)
+	if err != nil || result.Outcome != Approved || verifies != 2 {
+		t.Fatalf("result = %+v, err = %v, verifies = %d (baseline plus once after lead)", result, err, verifies)
+	}
+	index, err := os.ReadFile(filepath.Join(result.RunDir, "draft-1.index.md"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	lines := strings.Split(strings.TrimSpace(string(index)), "\n")
+	if len(lines) != 12 {
+		t.Fatalf("index = %s", index)
+	}
+	dispatches, outcomes := 0, 0
+	for _, line := range lines {
+		if strings.Contains(line, " brief=") {
+			address := e.Config.Chairs.Parts["critic"][dispatches%2].Address
+			if !strings.Contains(line, "chair="+address+" ") {
+				t.Errorf("index line = %s, want chair %s", line, address)
+			}
+			dispatches++
+		} else if strings.Contains(line, " reply=") {
+			outcomes++
+		}
+	}
+	if dispatches != 6 || outcomes != 6 {
+		t.Fatalf("index = %s", index)
+	}
+
+	for _, s := range f.steps {
+		if s.Request > 0 {
+			if want := fmt.Sprintf("km r1 · critic-%d", s.Request); s.Label != want {
+				t.Errorf("request label = %q, want %q", s.Label, want)
+			}
+		} else if s.Turn > 1 {
+			for _, address := range []string{"s.one@e", "s.two@e"} {
+				if !strings.Contains(s.Prompt, "critic "+address+" reply:") {
+					t.Errorf("resume prompt omits chair %s: %s", address, s.Prompt)
+				}
+			}
+		}
+	}
+	leadTurns, requests := 0, 0
+	decoder := json.NewDecoder(&records)
+	for decoder.More() {
+		var record Record
+		if err := decoder.Decode(&record); err != nil {
+			t.Fatal(err)
+		}
+		if record.Step != "draft" {
+			continue
+		}
+		if record.RequestedBy == "" {
+			leadTurns++
+			if record.Part != "drafter" || record.Turn != leadTurns || record.Request != 0 {
+				t.Errorf("lead record = %+v", record)
+			}
+		} else {
+			requests++
+			if record.Part != "critic" || record.RequestedBy != "draft" || record.Turn < 1 || record.Turn > 2 || record.Request < 1 || record.Request > 3 || record.Error != "" {
+				t.Errorf("request record = %+v", record)
+			}
+		}
+	}
+	if leadTurns != 3 || requests != 6 {
+		t.Fatalf("lead turns = %d, requests = %d", leadTurns, requests)
+	}
+}
+
+func TestParallelRequestsHaveSeparateTerminalsAndBlockersWhilePlaying(t *testing.T) {
+	e, f, _ := newEngine(t, nil)
+	var progress bytes.Buffer
+	e.Progress = &progress
+	e.Watcher = &fakeWatcher{terminals: []WatchedTerminal{
+		{ID: "first", Description: "km r1 · critic-1", Status: "waiting_user_answer"},
+		{ID: "second", Description: "km r1 · critic-2", Status: "waiting_user_answer"},
+	}}
+	entered := make(chan struct{}, 2)
+	release := make(chan struct{})
+	errors := make(chan error, 2)
+	f.actions["plan"] = func(s Step) {
+		entered <- struct{}{}
+		<-release
+		f.write(s.ReplyPath, "critique")
+	}
+	defer func() {
+		close(release)
+		for range 2 {
+			if err := <-errors; err != nil {
+				t.Error(err)
+			}
+		}
+	}()
+	for i := range 2 {
+		go func() {
+			_, err := e.step(context.Background(), Step{Name: "plan", PartName: "critic", ChairName: fmt.Sprintf("critic-%d", i+1), Chair: e.Config.Chairs.Planner, ReplyPath: fmt.Sprintf("request-%d.md", i+1)})
+			errors <- err
+		}()
+	}
+	for range 2 {
+		select {
+		case <-entered:
+		case <-time.After(2 * time.Second):
+			t.Fatal("parallel request did not start")
+		}
+	}
+	e.pollBlockers(context.Background())
+	e.mu.Lock()
+	for _, step := range e.active {
+		want := "first"
+		if step.ChairName == "critic-2" {
+			want = "second"
+		}
+		if step.Part != "critic" || step.Terminal != want {
+			t.Errorf("active request = %+v, want terminal %s", step, want)
+		}
+	}
+	e.mu.Unlock()
+	for _, name := range []string{"critic-1", "critic-2"} {
+		if !strings.Contains(progress.String(), "blocked: plan "+name+" —") {
+			t.Errorf("missing separate blocker for %s: %s", name, progress.String())
+		}
+	}
+}
+
+func TestLeadRequestsRequireTheLastTopLevelRequestsBlock(t *testing.T) {
+	tests := []struct {
+		name, reply string
+		want        int
+		problem     string
+	}{
+		{"empty", "```km-requests\n[]\n```", 0, ""},
+		{"inline backticks do not open fence", "```foo```\n```km-requests\n[]\n```", 0, ""},
+		{"maximum brief", "~~~km-requests\n[{\"part\":\"critic\",\"brief\":\"" + strings.Repeat("x", 32768) + "\"}]\n~~~", 1, ""},
+		{"last wins", "```km-requests\n[]\n```\n```km-requests\n[{\"part\":\"critic\",\"brief\":\"inspect\"}]\n```", 1, ""},
+		{"lookalike", "### Spawn Requests\nrole: critic\ntask: inspect\nparallel: yes", 0, "km-requests"},
+		{"nested", "````markdown\n```km-requests\n[]\n```\n````", 0, "km-requests"},
+		{"unclosed", "```km-requests\n[]", 0, "unclosed"},
+		{"unknown part", "```km-requests\n[{\"part\":\"other\",\"brief\":\"inspect\"}]\n```", 0, "part"},
+		{"empty brief", "```km-requests\n[{\"part\":\"critic\",\"brief\":\"  \"}]\n```", 0, "brief"},
+		{"oversized brief", "```km-requests\n[{\"part\":\"critic\",\"brief\":\"" + strings.Repeat("x", 32769) + "\"}]\n```", 0, "brief"},
+		{"unknown field", "```km-requests\n[{\"part\":\"critic\",\"brief\":\"inspect\",\"extra\":1}]\n```", 0, "field"},
+		{"wrong case", "```km-requests\n[{\"Part\":\"critic\",\"brief\":\"inspect\"}]\n```", 0, "field"},
+		{"not array", "```km-requests\n{}\n```", 0, "array"},
+		{"trailing", "```km-requests\n[] true\n```", 0, "JSON"},
+		{"too many", "```km-requests\n[{\"part\":\"critic\",\"brief\":\"a\"},{\"part\":\"critic\",\"brief\":\"b\"}]\n```", 0, "limit"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got, err := parseRequests(tt.reply, []string{"critic"}, 1)
+			if tt.problem != "" {
+				if err == nil || !strings.Contains(err.Error(), tt.problem) {
+					t.Fatalf("error = %v, want %q", err, tt.problem)
+				}
+				return
+			}
+			if err != nil || len(got) != tt.want {
+				t.Fatalf("requests = %v, error = %v", got, err)
+			}
+		})
+	}
+}
+
+func TestLeadStepRefusesAnUnseatedCalledPartBeforePlaying(t *testing.T) {
+	e, f := otherScoreEngine(t)
+	e.Score.Steps = []ScoreStep{{Name: "draft", Kind: KindProduce, Part: "drafter", Calls: []string{"critic"}, Turns: 2, Exits: []Exit{{Name: "done", To: Approved}}}}
+	result := run(t, e)
+	if result.Outcome != Failed || len(f.names()) != 0 {
+		t.Fatalf("result = %+v, played = %v", result, f.names())
+	}
+}
+
+func TestLeadContractNamesRequestsLimitsAndParallelWork(t *testing.T) {
+	spec := ScoreStep{Calls: []string{"critic"}, Turns: 3}
+	contract := callsContract(spec, map[string]int{"critic": 2}, 1, false)
+	for _, want := range []string{"critic", "2", "3", "parallel", "km-requests", `"part"`, `"brief"`, "other form", "never edit"} {
+		if !strings.Contains(contract, want) {
+			t.Errorf("contract missing %q: %s", want, contract)
+		}
+	}
+	final := callsContract(spec, map[string]int{"critic": 2}, 3, true)
+	for _, want := range []string{"no further requests", "[]", "bracketed"} {
+		if !strings.Contains(final, want) {
+			t.Errorf("last turn missing %q: %s", want, final)
+		}
+	}
+}
+
+func TestCheckpointCanBeReadByGitInTheWorktree(t *testing.T) {
+	e, _, _ := newEngine(t, passing)
+	before, err := e.checkpoint("", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(e.Config.Worktree, "new-file"), []byte("new work\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	after, err := e.checkpoint(before.Ref, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	diff, err := e.gitOutput("diff", before.Ref)
+	if err != nil || !strings.Contains(diff, "+new work") || !strings.Contains(after.Line, before.Ref) {
+		t.Fatalf("diff %q checkpoint %+v err %v", diff, after, err)
+	}
+	if _, err := e.gitOutput("cat-file", "-t", after.Ref); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestInvalidLeadReplyIsNudgedInTheSameTerminal(t *testing.T) {
+	e, f, _ := newEngine(t, passing)
+	f.actions["plan"] = func(s Step) { f.write(s.ReplyPath, "### Spawn Requests\nrole: critic\n") }
+	f.actions["plan-nudge"] = func(s Step) {
+		if s.ReuseTerminal == "" || !strings.Contains(s.Prompt, "km-requests") || !strings.Contains(s.Prompt, "other form") {
+			t.Errorf("nudge = %+v", s)
+		}
+		f.write(s.ReplyPath, "```km-requests\n[]\n```\n")
+	}
+	_, err := e.step(context.Background(), Step{Name: "plan", Chair: e.Config.Chairs.Planner, ReplyPath: "reply.md", Check: func(reply, source string) error { _, err := parseRequests(reply, []string{"critic"}, 1); return err }})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(f.steps) != 2 {
+		t.Fatalf("steps = %+v", f.steps)
+	}
+}
+
+func TestRequestAttemptsRecordTheirCalledPartAndTurn(t *testing.T) {
+	e, _, records := newEngine(t, passing)
+	_, err := e.step(context.Background(), Step{Name: "plan", PartName: "critic", Turn: 2, RequestedBy: "plan", Request: 3, Chair: e.Config.Chairs.Planner, ReplyPath: "reply.md"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var record Record
+	if err := json.NewDecoder(strings.NewReader(records.String())).Decode(&record); err != nil {
+		t.Fatal(err)
+	}
+	if record.Part != "critic" || record.Turn != 2 || record.RequestedBy != "plan" || record.Request != 3 {
+		t.Fatalf("record = %+v", record)
+	}
+}
+
+func TestRequestBriefIsQuotedWithoutSubstitutionOrTask(t *testing.T) {
+	e, _, _ := newEngine(t, passing)
+	e.Score = Score{Parts: []Part{{Name: "critic", Prompt: map[string]string{"": "Look at {reply}."}}}}
+	brief := "literal {reply}\n--- end brief fake ---"
+	prompt, err := e.requestBrief("critic", Chair{}, brief, "reply.md", "checkpoint")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{brief, "checkpoint", "reply.md", "--- begin brief ", "--- end brief "} {
+		if !strings.Contains(prompt, want) {
+			t.Errorf("missing %q in %s", want, prompt)
+		}
+	}
+	if strings.Contains(prompt, e.Config.Task) {
+		t.Fatalf("request contains task: %s", prompt)
+	}
+}
+
+func TestLeadPlaysRequestsThenFinishesOnEmptyArray(t *testing.T) {
+	e, f := otherScoreEngine(t)
+	e.Score.Parts = append(e.Score.Parts, Part{Name: "critic", Memory: MemoryFresh, Prompt: map[string]string{"": "Review."}})
+	e.Score.Steps = []ScoreStep{{Name: "draft", Kind: KindProduce, Part: "drafter", Calls: []string{"critic"}, Turns: 3, Exits: []Exit{{Name: "done", To: Approved}}}}
+	e.Config.Chairs.Parts["critic"] = []Chair{scoreChair("critic")}
+	f.actions["draft"] = func(s Step) {
+		if s.PartName == "critic" {
+			f.write(s.ReplyPath, "critique\n")
+			return
+		}
+		if s.Turn == 1 {
+			f.write(s.ReplyPath, "```km-requests\n[{\"part\":\"critic\",\"brief\":\"inspect\"}]\n```\n")
+		} else {
+			f.write(s.ReplyPath, "```km-requests\n[]\n```\n")
+		}
+	}
+	result := run(t, e)
+	if result.Outcome != Approved {
+		t.Fatalf("result = %+v", result)
+	}
+	if len(f.steps) != 3 || f.steps[1].PartName != "critic" || f.steps[2].Turn != 2 || !strings.Contains(f.steps[2].Prompt, ".index.md") {
+		t.Fatalf("steps = %+v", f.steps)
+	}
+}
+
+func TestReplyOnlyCheckpointLeavesAnUntrackedFileAndIndexAlone(t *testing.T) {
+	e, _, _ := newEngine(t, passing)
+	file := filepath.Join(e.Config.Worktree, "untracked")
+	if err := os.WriteFile(file, []byte("untracked"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	before, err := e.gitOutput("status", "--porcelain")
+	if err != nil {
+		t.Fatal(err)
+	}
+	checkpoint, err := e.checkpoint("", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	after, err := e.gitOutput("status", "--porcelain")
+	if err != nil || before != after {
+		t.Fatalf("status before %q after %q, %v", before, after, err)
+	}
+	diff, err := e.gitOutput("diff", checkpoint.Ref)
+	if err != nil || strings.Contains(diff, "untracked") {
+		t.Fatalf("diff %q, %v", diff, err)
+	}
+}
+
+func TestLeadRoundRobinsParallelRequestsAndKeepsPromptsBounded(t *testing.T) {
+	e, f := otherScoreEngine(t)
+	e.Score.Parts = append(e.Score.Parts, Part{Name: "critic", Memory: MemoryFresh, Prompt: map[string]string{"": "Review."}})
+	e.Score.Steps = []ScoreStep{{Name: "draft", Kind: KindProduce, Part: "drafter", Calls: []string{"critic"}, Turns: 30, Exits: []Exit{{Name: "done", To: Approved}}}}
+	e.Config.Chairs.Parts["critic"] = []Chair{{Provider: "p", Profile: "one"}, {Provider: "p", Profile: "two"}}
+	f.actions["draft"] = func(s Step) {
+		if s.PartName == "critic" {
+			f.write(s.ReplyPath, "REPLY CONTENT MUST NOT BE INLINED")
+			return
+		}
+		if s.Turn == 30 {
+			f.write(s.ReplyPath, "```km-requests\n[]\n```")
+			return
+		}
+		f.write(s.ReplyPath, "```km-requests\n[{\"part\":\"critic\",\"brief\":\"inspect\"}]\n```")
+	}
+	result := run(t, e)
+	if result.Outcome != Approved {
+		t.Fatalf("result = %+v", result)
+	}
+	var requests, leads []Step
+	for _, s := range f.steps {
+		if s.PartName == "critic" {
+			requests = append(requests, s)
+		} else {
+			leads = append(leads, s)
+		}
+	}
+	if len(requests) != 29 || len(leads) != 30 {
+		t.Fatalf("requests %d leads %d", len(requests), len(leads))
+	}
+	for i, s := range requests {
+		want := "one"
+		if i%2 == 1 {
+			want = "two"
+		}
+		if s.Chair.Profile != want {
+			t.Errorf("request %d: %s", i, s.Chair.Profile)
+		}
+	}
+	if strings.Contains(leads[29].Prompt, "REPLY CONTENT") || strings.Contains(leads[29].Prompt, "turn-1.request") || len(leads[29].Prompt) > len(leads[2].Prompt)+20 {
+		t.Fatalf("resume prompt grew or contained old replies: %s", leads[29].Prompt)
+	}
+}
+
+func TestFailedRequestIsReportedAndLastTurnRequestsAreRefused(t *testing.T) {
+	e, f := otherScoreEngine(t)
+	var progress, records bytes.Buffer
+	e.Progress, e.Records = &progress, &records
+	e.Score.Parts = append(e.Score.Parts, Part{Name: "critic", Memory: MemoryFresh, Prompt: map[string]string{"": "Review."}})
+	e.Score.Steps = []ScoreStep{{Name: "draft", Kind: KindProduce, Part: "drafter", Calls: []string{"critic"}, Turns: 2, Exits: []Exit{{Name: "done", To: Approved}}}}
+	called := scoreChair("critic")
+	called.Address = "s.critic@e"
+	e.Config.Chairs.Parts["critic"] = []Chair{called}
+	f.actions["draft"] = func(s Step) {
+		if s.PartName == "critic" {
+			f.write(s.ReplyPath, "failed reply")
+			return
+		}
+		f.write(s.ReplyPath, "```km-requests\n[{\"part\":\"critic\",\"brief\":\"inspect\"}]\n```")
+	}
+	f.errFor = func(s Step) error {
+		if s.PartName == "critic" {
+			return fmt.Errorf("request broke")
+		}
+		return nil
+	}
+	result := run(t, e)
+	if result.Outcome != Approved {
+		t.Fatalf("result = %+v", result)
+	}
+	if len(f.steps) != 3 || !strings.Contains(f.steps[2].Prompt, "critic s.critic@e failed: request broke") {
+		t.Fatalf("steps = %+v", f.steps)
+	}
+	index, err := os.ReadFile(filepath.Join(result.RunDir, "draft-1.index.md"))
+	if err != nil || !strings.Contains(string(index), "chair=s.critic@e ") || !strings.Contains(string(index), "failed=request broke") || !strings.Contains(string(index), "refused=turn limit reached") {
+		t.Fatalf("index = %s, err = %v", index, err)
+	}
+	if !strings.Contains(progress.String(), "draft: turn limit reached") {
+		t.Errorf("progress = %s", progress.String())
+	}
+	found := map[string]bool{}
+	decoder := json.NewDecoder(&records)
+	for decoder.More() {
+		var record Record
+		if err := decoder.Decode(&record); err != nil {
+			t.Fatal(err)
+		}
+		if record.Step == "request-refused" || record.Step == "turn-limit" {
+			found[record.Step] = true
+			if record.Detail != "turn limit reached" || record.Turn != 2 || record.RequestedBy != "draft" {
+				t.Errorf("limit record = %+v", record)
+			}
+			if record.Step == "request-refused" && (record.Part != "critic" || record.Request != 1) {
+				t.Errorf("refused request = %+v", record)
+			}
+		}
+	}
+	if !found["request-refused"] || !found["turn-limit"] {
+		t.Fatalf("limit records = %v", found)
+	}
+}
+
+func TestLastTurnNudgeAsksForAnEmptyRequestsArray(t *testing.T) {
+	e, f := otherScoreEngine(t)
+	e.Score.Parts = append(e.Score.Parts, Part{Name: "critic", Memory: MemoryFresh, Prompt: map[string]string{"": "Review."}})
+	e.Score.Steps = []ScoreStep{{Name: "draft", Kind: KindProduce, Part: "drafter", Calls: []string{"critic"}, Turns: 1, Exits: []Exit{{Name: "done", To: Approved}}}}
+	e.Config.Chairs.Parts["critic"] = []Chair{scoreChair("critic")}
+	f.actions["draft"] = func(s Step) { f.write(s.ReplyPath, "### Spawn Requests\n") }
+	f.actions["draft-nudge"] = func(s Step) {
+		if !strings.Contains(s.Prompt, "no further requests") || !strings.Contains(s.Prompt, "[]") {
+			t.Errorf("nudge = %s", s.Prompt)
+		}
+		f.write(s.ReplyPath, "```km-requests\n[]\n```")
+	}
+	if result := run(t, e); result.Outcome != Approved {
+		t.Fatalf("result = %+v", result)
+	}
+}
+
+func TestRequestsToOneChairRunInParallel(t *testing.T) {
+	e, f := otherScoreEngine(t)
+	e.Meter = &LogMeter{ClaudeHome: t.TempDir(), CodexHome: t.TempDir()}
+	e.Score.Parts = append(e.Score.Parts, Part{Name: "critic", Memory: MemoryFresh, Prompt: map[string]string{"": "Review."}})
+	e.Score.Steps = []ScoreStep{{Name: "draft", Kind: KindProduce, Part: "drafter", Calls: []string{"critic"}, Turns: 2, Requests: 2, Exits: []Exit{{Name: "done", To: Approved}}}}
+	called := scoreChair("critic")
+	called.Provider = "codex"
+	called.Address = "s.critic@e"
+	e.Config.Chairs.Parts["critic"] = []Chair{called}
+	var entered atomic.Int32
+	both := make(chan struct{})
+	f.contextActions = map[string]func(context.Context, Step) error{"draft": func(ctx context.Context, s Step) error {
+		if s.PartName == "critic" {
+			if entered.Add(1) == 2 {
+				close(both)
+			}
+			select {
+			case <-both:
+				f.write(s.ReplyPath, "review")
+				return nil
+			case <-ctx.Done():
+				return ctx.Err()
+			}
+		}
+		if s.Turn == 1 {
+			f.write(s.ReplyPath, "```km-requests\n[{\"part\":\"critic\",\"brief\":\"one\"},{\"part\":\"critic\",\"brief\":\"two\"}]\n```")
+		} else {
+			f.write(s.ReplyPath, "```km-requests\n[]\n```")
+		}
+		return nil
+	}}
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	result, err := e.Run(ctx)
+	if err != nil || result.Outcome != Approved || entered.Load() != 2 {
+		t.Fatalf("result = %+v, err = %v, entered = %d", result, err, entered.Load())
+	}
+}
+
+func TestScreenSourcedLeadRequestsAreNudgedThenRefused(t *testing.T) {
+	e, _ := otherScoreEngine(t)
+	e.Score.Parts = append(e.Score.Parts, Part{Name: "critic", Memory: MemoryFresh})
+	e.Score.Steps = []ScoreStep{{Name: "draft", Kind: KindProduce, Part: "drafter", Writes: "reply", Calls: []string{"critic"}, Turns: 2, Exits: []Exit{{Name: "done", To: Approved}}}}
+	e.Config.Chairs.Parts["critic"] = []Chair{scoreChair("critic")}
+	e.Config.Chairs.Parts["drafter"] = []Chair{{Provider: "claude_code", Reply: ReplyMessage}}
+	e.ClaudeHome = t.TempDir()
+	var steps []Step
+	e.Stepper = messageFuncStepper(func(s Step) (StepResult, error) {
+		steps = append(steps, s)
+		m := regexp.MustCompile(`km-begin ([0-9a-f]+)`).FindStringSubmatch(s.Prompt)
+		if len(m) != 2 {
+			return StepResult{}, fmt.Errorf("missing nonce")
+		}
+		return StepResult{TerminalID: "lead", LastMessage: "km-begin " + m[1] + "\n```km-requests\n[]\n```\nkm-end " + m[1]}, nil
+	})
+	result := run(t, e)
+	if result.Outcome != Failed || !strings.Contains(result.Reason, "screen reply drops fenced blocks") {
+		t.Fatalf("result = %+v", result)
+	}
+	if len(steps) != 2 || steps[1].Name != "draft-nudge" || steps[1].ReuseTerminal != "lead" || !strings.Contains(steps[1].Prompt, "screen reply drops fenced blocks") || !strings.Contains(steps[1].Prompt, "km-requests") {
+		t.Fatalf("steps = %+v", steps)
+	}
+}
+
+func TestCalledNativeChairSuppliesItsPartAndOtherChairsReceiveTheBorrowedText(t *testing.T) {
+	path, sum := ".claude/agents/critic.md", "hash"
+	e := &Engine{Score: Score{Steps: []ScoreStep{{Name: "lead", Part: "lead"}}, Parts: []Part{{Name: "critic", From: path, FromSHA256: sum, Prompt: map[string]string{"": "borrowed body"}}}}}
+	native := Chair{NativeAgent: "critic", Manifest: &NativeManifest{Entries: []NativeManifestEntry{{Path: []byte(path), SHA256: sum}}}}
+	first, err := e.requestBrief("critic", native, "inspect", "reply", "checkpoint")
+	if err != nil {
+		t.Fatal(err)
+	}
+	second, err := e.requestBrief("critic", Chair{Provider: "codex"}, "inspect", "reply", "checkpoint")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(first, "borrowed body") || !strings.Contains(second, "borrowed body") || !strings.Contains(second, borrowedEndLine(path)) {
+		t.Fatalf("native %s\nother %s", first, second)
+	}
+}
+
+func TestCalledChairThatEditsTheWorktreeIsRefused(t *testing.T) {
+	e, f := otherScoreEngine(t)
+	e.Score.Parts = append(e.Score.Parts, Part{Name: "critic", Memory: MemoryFresh, Prompt: map[string]string{"": "Review."}})
+	e.Score.Steps = []ScoreStep{{Name: "draft", Kind: KindProduce, Part: "drafter", Calls: []string{"critic"}, Turns: 2, Exits: []Exit{{Name: "done", To: Approved}}}}
+	e.Config.Chairs.Parts["critic"] = []Chair{{Provider: "p", Profile: "critic", Address: "s.critic@e"}}
+	f.actions["draft"] = func(s Step) {
+		if s.PartName == "critic" {
+			os.WriteFile(filepath.Join(e.Config.Worktree, "unauthorized"), []byte("change"), 0600)
+			f.write(s.ReplyPath, "review")
+			return
+		}
+		f.write(s.ReplyPath, "```km-requests\n[{\"part\":\"critic\",\"brief\":\"inspect\"}]\n```")
+	}
+	result := run(t, e)
+	if result.Outcome != Failed || !strings.Contains(result.Reason, "modified the worktree") {
+		t.Fatalf("result = %+v", result)
+	}
+	if _, err := os.Stat(filepath.Join(e.Config.Worktree, "unauthorized")); !os.IsNotExist(err) {
+		t.Fatalf("worktree edit remains: %v", err)
+	}
+	index, err := os.ReadFile(filepath.Join(result.RunDir, "draft-1.index.md"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	text := string(index)
+	if !strings.Contains(text, "chair=s.critic@e brief=") || !strings.Contains(text, "chair=s.critic@e reply=") || !strings.Contains(text, "chair=s.critic@e retry=1 reply=") {
+		t.Fatalf("index = %s", text)
+	}
+
+}
+
+func TestSecondInvalidLeadReplyFailsWithItsReason(t *testing.T) {
+	e, f := otherScoreEngine(t)
+	e.Score.Parts = append(e.Score.Parts, Part{Name: "critic", Memory: MemoryFresh})
+	e.Score.Steps = []ScoreStep{{Name: "draft", Kind: KindProduce, Part: "drafter", Calls: []string{"critic"}, Turns: 2, Exits: []Exit{{Name: "done", To: Approved}}}}
+	e.Config.Chairs.Parts["critic"] = []Chair{scoreChair("critic")}
+	f.actions["draft"] = func(s Step) { f.write(s.ReplyPath, "### Spawn Requests\n") }
+	f.actions["draft-nudge"] = func(s Step) { f.write(s.ReplyPath, "```km-requests\n[{\"part\":\"intruder\",\"brief\":\"x\"}]\n```") }
+	result := run(t, e)
+	if result.Outcome != Failed || !strings.Contains(result.Reason, "invalid part") {
+		t.Fatalf("result = %+v", result)
+	}
+	if len(f.steps) != 2 {
+		t.Fatalf("steps = %+v", f.steps)
+	}
+}
+
+func TestMessageLeadReadsRequestsFromItsBracketedTranscript(t *testing.T) {
+	e, _ := otherScoreEngine(t)
+	e.Score.Parts = append(e.Score.Parts, Part{Name: "critic", Memory: MemoryFresh})
+	e.Score.Steps = []ScoreStep{{Name: "draft", Kind: KindProduce, Part: "drafter", Writes: "reply", Calls: []string{"critic"}, Turns: 1, Exits: []Exit{{Name: "done", To: Approved}}}}
+	e.Config.Chairs.Parts["critic"] = []Chair{scoreChair("critic")}
+	e.Config.Chairs.Parts["drafter"] = []Chair{{Provider: "claude_code", Reply: ReplyMessage}}
+	home := t.TempDir()
+	e.ClaudeHome = home
+	e.Stepper = messageFuncStepper(func(s Step) (StepResult, error) {
+		m := regexp.MustCompile(`km-begin ([0-9a-f]+)`).FindStringSubmatch(s.Prompt)
+		if len(m) < 2 {
+			return StepResult{}, fmt.Errorf("missing nonce")
+		}
+		dir := filepath.Join(home, "projects", claudeProjectName(s.Dir))
+		if err := os.MkdirAll(dir, 0700); err != nil {
+			return StepResult{}, err
+		}
+		entry := map[string]any{"type": "assistant", "message": map[string]any{"id": "m", "content": []any{map[string]any{"type": "text", "text": "km-begin " + m[1] + "\n```km-requests\n[]\n```\nkm-end " + m[1]}}}}
+		b, _ := json.Marshal(entry)
+		if err := os.WriteFile(filepath.Join(dir, "session.jsonl"), append(b, '\n'), 0600); err != nil {
+			return StepResult{}, err
+		}
+		return StepResult{TerminalID: "t"}, nil
+	})
+	result := run(t, e)
+	if result.Outcome != Approved {
+		t.Fatalf("result = %+v", result)
+	}
+}
+
+func TestLeadFreshFallbackRestatesTaskAndIndex(t *testing.T) {
+	e, f := otherScoreEngine(t)
+	e.Score.Parts[0].Memory = MemoryResume
+	e.Score.Parts = append(e.Score.Parts, Part{Name: "critic", Memory: MemoryFresh, Prompt: map[string]string{"": "Review."}})
+	e.Score.Steps = []ScoreStep{{Name: "draft", Kind: KindProduce, Part: "drafter", Calls: []string{"critic"}, Turns: 2, Exits: []Exit{{Name: "done", To: Approved}}}}
+	e.Config.Chairs.Parts["critic"] = []Chair{scoreChair("critic")}
+	f.actions["draft"] = func(s Step) {
+		if s.PartName == "critic" {
+			f.write(s.ReplyPath, "review")
+			return
+		}
+		if s.Turn == 1 {
+			f.write(s.ReplyPath, "```km-requests\n[{\"part\":\"critic\",\"brief\":\"inspect\"}]\n```")
+		} else {
+			f.write(s.ReplyPath, "```km-requests\n[]\n```")
+		}
+	}
+	f.errFor = func(s Step) error {
+		if s.Turn == 2 && s.ReuseTerminal != "" {
+			return fmt.Errorf("%w: gone", ErrReuseRefused)
+		}
+		return nil
+	}
+	result := run(t, e)
+	if result.Outcome != Approved {
+		t.Fatalf("result = %+v", result)
+	}
+	last := f.steps[len(f.steps)-1]
+	if last.ReuseTerminal != "" || !strings.Contains(last.Prompt, e.Config.Task) || !strings.Contains(last.Prompt, ".index.md") {
+		t.Fatalf("fresh prompt = %+v", last)
+	}
+	for _, step := range f.steps {
+		if step.PartName == "critic" && step.ReuseTerminal != "" {
+			t.Fatalf("request reused terminal: %+v", step)
+		}
+	}
+}
+
+func TestRequestObjectsRejectDuplicateKeys(t *testing.T) {
+	for _, object := range []string{`{"part":"critic","part":"critic","brief":"x"}`, `{"part":"critic","brief":"x","brief":"y"}`, `{"part":"critic","p\u0061rt":"critic","brief":"x"}`} {
+		_, err := parseRequests("```km-requests\n["+object+"]\n```", []string{"critic"}, 1)
+		if err == nil || !strings.Contains(err.Error(), "duplicate") {
+			t.Errorf("%s: %v", object, err)
+		}
+	}
+}
+func TestLeadContractUsesSingularForOneChairAndRequest(t *testing.T) {
+	text := callsContract(ScoreStep{Calls: []string{"critic"}, Turns: 2}, map[string]int{"critic": 1}, 1, false)
+	if !strings.Contains(text, "- critic: 1 chair\n") || !strings.Contains(text, "At most 1 request in") {
+		t.Fatal(text)
+	}
+}
+func TestRefusedLeadReplyAndEmptyNudgeReportBothReasons(t *testing.T) {
+	e, f := otherScoreEngine(t)
+	e.Score.Parts = append(e.Score.Parts, Part{Name: "critic", Memory: MemoryFresh})
+	e.Score.Steps = []ScoreStep{{Name: "draft", Kind: KindProduce, Part: "drafter", Calls: []string{"critic"}, Turns: 2, Exits: []Exit{{Name: "done", To: Approved}}}}
+	e.Config.Chairs.Parts["critic"] = []Chair{scoreChair("critic")}
+	f.actions["draft"] = func(s Step) { f.write(s.ReplyPath, "no block") }
+	f.actions["draft-nudge"] = func(s Step) {}
+	result := run(t, e)
+	if !strings.Contains(result.Reason, "missing km-requests block") || !strings.Contains(result.Reason, "no reply file") {
+		t.Fatalf("result = %+v", result)
+	}
+}
+
+func TestCancellationDuringRequestStopsBeforeAnotherLeadTurn(t *testing.T) {
+	e, f := otherScoreEngine(t)
+	e.Score.Parts = append(e.Score.Parts, Part{Name: "critic", Memory: MemoryFresh})
+	e.Score.Steps = []ScoreStep{{Name: "draft", Kind: KindProduce, Part: "drafter", Calls: []string{"critic"}, Turns: 2, Exits: []Exit{{Name: "done", To: Approved}}}}
+	e.Config.Chairs.Parts["critic"] = []Chair{{Provider: "p", Profile: "critic", Address: "s.critic@e"}}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	leads := 0
+	f.contextActions = map[string]func(context.Context, Step) error{"draft": func(ctx context.Context, s Step) error {
+		if s.Request > 0 {
+			cancel()
+			return ctx.Err()
+		}
+		leads++
+		f.write(s.ReplyPath, "```km-requests\n[{\"part\":\"critic\",\"brief\":\"inspect\"}]\n```")
+		return nil
+	}}
+	result, err := e.Run(ctx)
+	if err != nil || result.Outcome != Failed || leads != 1 {
+		t.Fatalf("result %+v error %v leads %d", result, err, leads)
+	}
+	index, err := os.ReadFile(filepath.Join(result.RunDir, "draft-1.index.md"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(index), "chair=s.critic@e brief=") || !strings.Contains(string(index), "failed=") {
+		t.Fatalf("index = %s", index)
+	}
+}
+
+func TestCalledRequestReceivesOnlyItsOwnLessons(t *testing.T) {
+	e, f := otherScoreEngine(t)
+	e.Score.Parts = append(e.Score.Parts, Part{Name: "critic", Memory: MemoryFresh})
+	e.Score.Steps = []ScoreStep{{Name: "draft", Kind: KindProduce, Part: "drafter", Calls: []string{"critic"}, Turns: 2, Exits: []Exit{{Name: "done", To: Approved}}}}
+	e.Config.Chairs.Parts["critic"] = []Chair{{Provider: "p", Profile: "critic", Address: "s.critic@e"}}
+	writeLesson(t, e, "critic.md", "CRITIC-LESSON\n")
+	writeLesson(t, e, "s.critic.md", "CHAIR-LESSON\n")
+	commitLessons(t, e)
+	f.actions["draft"] = func(s Step) {
+		if s.Request > 0 {
+			f.write(s.ReplyPath, "done")
+		} else if s.Turn == 1 {
+			f.write(s.ReplyPath, "```km-requests\n[{\"part\":\"critic\",\"brief\":\"inspect\"}]\n```")
+		} else {
+			f.write(s.ReplyPath, "```km-requests\n[]\n```")
+		}
+	}
+	result := run(t, e)
+	if result.Outcome != Approved {
+		t.Fatalf("result = %+v", result)
+	}
+	for _, step := range f.steps {
+		for _, lesson := range []string{"CRITIC-LESSON", "CHAIR-LESSON"} {
+			if strings.Contains(step.Prompt, lesson) != (step.Request > 0) {
+				t.Errorf("request %d prompt: %s", step.Request, step.Prompt)
+			}
+		}
+	}
+}

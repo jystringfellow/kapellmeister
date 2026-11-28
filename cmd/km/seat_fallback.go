@@ -22,6 +22,9 @@ func memberSteps(m ensemble.Member, score loop.Score, policy *loop.Policy) map[s
 		for _, step := range score.StepsOf(m.Part) {
 			steps[score.PolicyKey(step.Name)] = []loop.Chair{m.Chair}
 		}
+		if score.Called(m.Part) {
+			steps[score.PartPolicyKey(m.Part)] = []loop.Chair{m.Chair}
+		}
 		if m.Part == score.Classifier {
 			steps["classify"] = []loop.Chair{m.Chair}
 		}

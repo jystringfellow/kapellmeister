@@ -132,3 +132,33 @@ func verdictLine(chair Chair) string {
 	}
 	return "Put APPROVE or CHANGES alone on the last line of the reply file.\n"
 }
+
+func (e *Engine) requestBrief(partName string, chair Chair, brief, path, checkpoint string) (string, error) {
+	nonce, err := messageNonce()
+	if err != nil {
+		return "", err
+	}
+	part, _ := e.playingScore().Part(partName)
+	reply := path
+	if chair.Reply == ReplyMessage {
+		reply = finalMessage
+	}
+	instructions := part.Prompt[""]
+	if part.From != "" {
+		if chair.SuppliesPart(part.From, part.FromSHA256) {
+			instructions = ""
+		} else {
+			instructions = "Instructions from " + part.From + " follow, quoted as written:\n" + instructions + "\n" + borrowedEndLine(part.From)
+		}
+	} else {
+		instructions = strings.NewReplacer("{reply}", reply, "{check}", e.Config.CheckCommand, "{scratch}", e.Config.ScratchDir).Replace(instructions)
+	}
+	prompt := preamble(partName) + lessonsSection(e.lessons[lessonKey{partName, chair.Address}])
+	if instructions != "" {
+		prompt += instructions + "\n"
+	}
+	prompt += FocusBlock(chair.Focus)
+	prompt += "The lead's brief follows, quoted as written, between the two lines carrying " + nonce + ".\n--- begin brief " + nonce + " ---\n" + brief + "\n--- end brief " + nonce + " ---\n"
+	prompt += checkpoint + "\n" + replyLine(chair, reply) + modifyLine(chair, KindProduce, reply, e.Config.ScratchDir)
+	return prompt, nil
+}

@@ -72,6 +72,9 @@ func recordSeating(p ensembleRun, score loop.Score) *statusSeating {
 }
 
 func initialStatusChair(policy *loop.Policy, score loop.Score, member ensemble.Member) (loop.Chair, loop.Assignment) {
+	if score.Called(member.Part) {
+		return policy.Chair(score.PartPolicyKey(member.Part), member.Chair, "", 0)
+	}
 	for _, step := range score.StepsOf(member.Part) {
 		chair, assignment := policy.Chair(step.Name, member.Chair, "", 0)
 		if assignment != (loop.Assignment{}) {

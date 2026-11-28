@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 )
@@ -121,6 +122,9 @@ func (r scoreReader) loadText(name, text string, file ScoreFile) (LoadedScore, e
 			}
 			part.FromSHA256 = borrowed.SHA256
 			part.Prompt = map[string]string{}
+			if loaded.Score.Called(part.Name) {
+				part.Prompt[""] = body
+			}
 			for _, step := range loaded.Score.StepsOf(part.Name) {
 				part.Prompt[step.Name] = body
 			}
@@ -133,9 +137,20 @@ func (r scoreReader) loadText(name, text string, file ScoreFile) (LoadedScore, e
 				return LoadedScore{}, err
 			}
 			steps := loaded.Score.StepsOf(part.Name)
+			if len(steps) == 0 {
+				for _, step := range loaded.Score.Steps {
+					if slices.Contains(step.Calls, part.Name) {
+						return LoadedScore{}, fmt.Errorf("%s: step %s: %w", loaded.Files[0].Path, step.Name, err)
+					}
+				}
+			}
 			return LoadedScore{}, fmt.Errorf("%s: step %s: %w", loaded.Files[0].Path, steps[0].Name, err)
 		}
-		part.Prompt, err = decodePart(text, file.Path, loaded.Score.StepsOf(part.Name))
+		if loaded.Score.Called(part.Name) {
+			part.Prompt, err = decodeCalledPart(text, file.Path)
+		} else {
+			part.Prompt, err = decodePart(text, file.Path, loaded.Score.StepsOf(part.Name))
+		}
 		if err != nil {
 			return LoadedScore{}, err
 		}

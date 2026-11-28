@@ -101,6 +101,14 @@ type Chairs struct {
 }
 
 type Step struct {
+	Ended         func(Step, error)
+	LastTurn      bool
+	PartName      string
+	Turn          int
+	RequestedBy   string
+	Request       int
+	Concurrent    bool
+	Check         func(reply, source string) error
 	noNudge       bool
 	NudgedAfter   time.Duration
 	MemoryKey     string
@@ -200,6 +208,9 @@ type Config struct {
 }
 
 type Record struct {
+	Turn          int            `json:"turn,omitempty"`
+	RequestedBy   string         `json:"requested_by,omitempty"`
+	Request       int            `json:"request,omitempty"`
 	PartText      string         `json:"part_text,omitempty"`
 	ReplySource   string         `json:"reply_source,omitempty"`
 	ModelSource   string         `json:"model_source,omitempty"`
@@ -665,29 +676,33 @@ func (e *Engine) step(ctx context.Context, s Step) (StepResult, error) {
 		}
 	}
 	if s.Assignment == (Assignment{}) {
-		s.Chair, s.Assignment = e.resolve(s.Name, s.Chair)
+		policyName := s.Name
+		if s.PartName != "" {
+			policyName = e.playingScore().PartPolicyKey(s.PartName)
+		}
+		s.Chair, s.Assignment = e.resolve(policyName, s.Chair)
 	}
 	if s.Assignment.Tier != "" && s.Chair.Model == "" {
 		return StepResult{}, fmt.Errorf("[tiers.%s] has no %s tier to pin against", s.Chair.Provider, s.Assignment.Tier)
 	}
 	s.Dir = e.Config.Worktree
-	labelName := firstSet(s.ChairName, s.Name)
+	labelName := firstSet(s.ChairName, s.PartName, e.playingScore().StepPart(s.Name), s.Name)
 	if strings.HasPrefix(s.Name, "classify-") {
-		labelName = s.Name
+		labelName = firstSet(e.playingScore().StepPart(s.Name), s.Name)
 	}
-	s.Label = "km " + e.Config.RunID + " · " + firstSet(e.playingScore().StepPart(labelName), labelName)
+	s.Label = "km " + e.Config.RunID + " · " + labelName
 	if s.Timeout == 0 {
 		s.Timeout = s.Chair.Timeout
 	}
 	if s.Timeout == 0 {
 		s.Timeout = e.Config.StepTimeout
 	}
-	if e.playingScore().Resumes(s.Name) {
+	if s.PartName == "" && e.playingScore().Resumes(s.Name) {
 		s.MemoryKey = e.playingScore().StepPart(s.Name)
 	}
 	seat := e.prepareMemory(ctx, &s)
 	if s.Memory == "" {
-		partName := e.playingScore().StepPart(s.Name)
+		partName := firstSet(s.PartName, e.playingScore().StepPart(s.Name))
 		if partName != "" {
 			s.Memory = string(MemoryFresh)
 			if spec, ok := e.playingScore().Step(s.Name); ok && spec.Kind == KindReview {
@@ -712,12 +727,30 @@ func (e *Engine) step(ctx context.Context, s Step) (StepResult, error) {
 		nudge := s
 		nudge.Name, nudge.ReuseTerminal = s.Name+"-nudge", out.TerminalID
 		nudge.Prompt = nudgePrompt(s.ReplyPath)
-		if s.Chair.Reply == ReplyMessage {
+		var refused replyRefused
+		if errors.As(err, &refused) {
+			nudge.Prompt = fmt.Sprintf("Your reply was refused: %s. End the whole reply with a km-requests fenced block containing a JSON array of {\"part\": \"...\", \"brief\": \"...\"}; use [] when done. Requests in any other form are not played.\n", refused.reason)
+			if s.LastTurn {
+				nudge.Prompt += "This is the last turn: no further requests will be played; finish with [].\n"
+			}
+			out.replyWait = 0
+			if s.Chair.Reply != ReplyMessage {
+				if renameErr := os.Rename(filepath.Join(e.Config.Worktree, s.ReplyPath), filepath.Join(e.Config.Worktree, s.ReplyPath+".refused")); renameErr != nil && !errors.Is(renameErr, os.ErrNotExist) {
+					return out, renameErr
+				}
+				nudge.Prompt += "Write the whole reply again to " + s.ReplyPath + ".\n"
+			}
+		}
+		if s.Chair.Reply == ReplyMessage && !errors.As(err, &refused) {
 			nudge.Prompt = nudgeFor(out.replySource, out.replyCause)
 		}
 		nudge.noNudge, nudge.NudgedAfter = true, out.replyWait
 		var nudged StepResult
 		nudged, err = e.attempt(ctx, nudge)
+		var second replyRefused
+		if refused.reason != nil && err != nil && !errors.As(err, &second) {
+			err = fmt.Errorf("%w; the first reply was refused: %s", err, refused.reason)
+		}
 		if nudged.TerminalID != "" {
 			out.TerminalID = nudged.TerminalID
 		}
@@ -772,6 +805,11 @@ func TerminalLabel(runID, stepName string) string {
 
 var errNoReply = errors.New("no reply file")
 
+type replyRefused struct{ reason error }
+
+func (r replyRefused) Error() string        { return r.reason.Error() }
+func (r replyRefused) Is(target error) bool { return target == errNoReply }
+
 type messageCaptureError struct{ source, cause string }
 
 func (e messageCaptureError) Error() string {
@@ -800,7 +838,7 @@ func (e *Engine) attempt(ctx context.Context, s Step) (StepResult, error) {
 			return StepResult{}, err
 		}
 	}
-	rec := Record{Memory: s.Memory, MemoryReason: s.MemoryReason, Part: e.playingScore().StepPart(s.Name), Retry: s.Retry, RunID: e.Config.RunID, Round: s.Round, Step: s.Name, ChairName: s.ChairName, Chair: &chair, Reply: s.ReplyPath,
+	rec := Record{Turn: s.Turn, RequestedBy: s.RequestedBy, Request: s.Request, Memory: s.Memory, MemoryReason: s.MemoryReason, Part: firstSet(s.PartName, e.playingScore().StepPart(s.Name)), Retry: s.Retry, RunID: e.Config.RunID, Round: s.Round, Step: s.Name, ChairName: s.ChairName, Chair: &chair, Reply: s.ReplyPath,
 		Tier: s.Assignment.Tier, Effort: s.Assignment.Effort, TierSource: s.Assignment.Source}
 	if part, ok := e.playingScore().Part(rec.Part); ok && chair.SuppliesPart(part.From, part.FromSHA256) {
 		rec.PartText = "part text supplied by agent " + chair.NativeAgent
@@ -837,7 +875,7 @@ func (e *Engine) attempt(ctx context.Context, s Step) (StepResult, error) {
 			return StepResult{}, err
 		}
 	}
-	finish := e.beginStep(s.Round, ActiveStep{Part: e.playingScore().StepPart(s.Name), Step: s.Name, ChairName: s.ChairName, Chair: s.Chair.Address, Terminal: s.ReuseTerminal, label: s.Label})
+	finish := e.beginStep(s.Round, ActiveStep{Part: firstSet(s.PartName, e.playingScore().StepPart(s.Name)), Step: s.Name, ChairName: s.ChairName, Chair: s.Chair.Address, Terminal: s.ReuseTerminal, label: s.Label})
 	defer finish()
 	var capture replyCapture
 	if chair.Reply == ReplyMessage {
@@ -904,6 +942,11 @@ func (e *Engine) attempt(ctx context.Context, s Step) (StepResult, error) {
 			}
 		} else {
 			reply, waited, err = e.awaitReply(ctx, s.ReplyPath, out.TerminalID, !s.noNudge)
+		}
+		if err == nil && s.Check != nil {
+			if checkErr := s.Check(reply, out.replySource); checkErr != nil {
+				err = replyRefused{checkErr}
+			}
 		}
 		out.replyWait = waited
 		rec.ReplyChars, rec.ReplyWaitMS = len(reply), waited.Milliseconds()
@@ -976,6 +1019,9 @@ func (e *Engine) readOnlyStepsThen(ctx context.Context, steps []Step, then func(
 		for i, step := range steps {
 			wg.Go(func() {
 				_, errs[i] = e.step(ctx, step)
+				if step.Ended != nil {
+					step.Ended(step, errs[i])
+				}
 				if errs[i] == nil && then != nil {
 					then(i)
 				}

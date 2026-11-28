@@ -428,7 +428,7 @@ func ChairsFor(score loop.Score, members []Member) (loop.Chairs, error) {
 			}
 			return loop.Chairs{}, fmt.Errorf("ensemble seats no %s; the score needs one", part.Name)
 		}
-		review := slices.ContainsFunc(score.StepsOf(part.Name), func(step loop.ScoreStep) bool {
+		review := score.Called(part.Name) || slices.ContainsFunc(score.StepsOf(part.Name), func(step loop.ScoreStep) bool {
 			return step.Kind == loop.KindReview || step.Chairs == loop.ChairsAll
 		})
 		if review {

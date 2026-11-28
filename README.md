@@ -177,7 +177,7 @@ km mcp                                                  # serve run tools over M
 km preflight -worktree DIR [-agents NAME,...] [-tier large]  # check the available agents
 km config [-worktree DIR] [-cao URL]              # show the effective settings and their files
 km profiles install [-cao URL] [-replace] [AGENT ...]  # install base chair profiles
-km score show [-worktree DIR] NAME               # print a score and built-in part texts
+km score show [-worktree DIR] [-json] NAME       # print a score and built-in part texts (-json: outline)
 km version                                       # print the version
 ```
 
@@ -983,6 +983,61 @@ built-in `default`, with the same steps, prompts, reply files and outcomes as be
 `km rehearse`, `km audition` and `km play` use the ensemble file's key. Play reads that key again
 when it starts; the standing record does not store the choice.
 
+### A lead may call declared parts
+
+A lead can hand role work to chairs on any agent km can seat. Called chairs only reply and never
+edit the worktree; matching a native subagent run exactly is not the goal.
+
+```toml
+[[steps]]
+name = "lead"
+kind = "produce"
+part = "lead"
+calls = ["researcher", "critic"]
+turns = 20
+requests = 4
+next = { done = "approved" }
+```
+
+`calls` is a nonempty list of distinct custom parts: they cannot be reserved, built-in,
+`classifier`, the lead's part, or a part played by any step. Each called part needs at least one
+chair and may have several. Its part table may set `from`, `memory = "fresh"` and
+`optional = false`; resume and its limits are refused. A called part file cannot use step headings
+or `{plan}`, `{inputs}`, `{verify}`, or `{verification}`. Called parts use the medium tier, with
+pins between small and large. `turns` is required and at least one. `requests` is optional and at
+least one; its default is the number of seated chairs across called parts. `calls` cannot be used
+with `chairs = "all"`, `background`, `escalate`, or `sizes`. The lead may edit the worktree or use
+`writes = "reply"`; its last turn's reply is handed to later steps.
+
+Each turn's brief lists the allowed parts and chair counts, turns left, request limit, and the
+parallel-only rule: dependent work must wait for a later turn. The lead ends its reply with:
+
+````markdown
+```km-requests
+[{"part":"critic","brief":"Inspect the error handling."}]
+```
+````
+
+Each brief must be non-empty after trimming whitespace and at most 32 KiB. An empty array ends
+the step. Requests in any other form are not played. The last turn must end
+with `[]`; any requests it contains are recorded as `request-refused` and the turn as `turn-limit`,
+both with `turn` and `requested_by` and no chair. An invalid or missing block gets one nudge;
+another miss fails the step. A refused file reply is kept beside it as `<reply file>.refused`.
+For `reply = "message"` the block belongs inside the bracketed
+final message, and must come from the transcript: screen output cannot preserve fences. Questions
+a lead asks a person stay in its reply file while the run goes on.
+
+Before a request turn km checkpoints the worktree and tells each called chair the checkpoint and
+how to run `git diff` against the preceding checkpoint. For an editing lead, km marks new files
+intent-to-add at checkpoints. Request briefs are quoted without substitution; requests in a turn
+run in parallel, on fresh terminals, round robin over each part's chairs. A failed request is
+listed to the lead; a worktree edit is refused by the read-only guard. The run directory holds
+`STEP.turn-T[-ROUND].md`, `STEP.turn-T.request-I[-ROUND].brief.md`, corresponding request reply
+files, and `STEP[-ROUND].index.md`. The index records each request’s chair and brief at dispatch,
+then its reply or failure at completion. A guard rerun adds an outcome with `retry=1`; the last
+outcome stands. The next prompt names the index and only the previous turn's results. `km play` does not play calls
+yet; `km tune` uses its own fixed loop.
+
 ### Research in parallel
 
 A part in `parts/researcher.md` can give each researcher the same task:
@@ -1158,7 +1213,7 @@ next = { approve = "approved", changes = "draft" }
 Seat `drafter`, `inspector` and `classifier` chairs in an ensemble file with `score = "small"`,
 and supply `parts/drafter.md` and `parts/inspector.md`. Required parts need a chair; review steps
 use all chairs of their part; reply-only produce steps can also play all chairs with
-`chairs = "all"`. Other parts accept one chair. Every seated part must belong to the score; the
+`chairs = "all"`. Called parts may also seat several chairs; other parts accept one chair. Every seated part must belong to the score; the
 classifier is a service and is always accepted. A review, decide or test step needs a classifier. With `-score` and `[chairs]`, only the built-in roles those settings supply can be
 seated; custom parts need an ensemble file. Roles outside a file score are refused. With a
 built-in score, role flags outside the score are refused and unused roles from config are ignored.
@@ -1208,7 +1263,7 @@ when usage is unmeasured. Both limits are refused on a fresh part and on values 
 is set in the default score.
 
 Each step accepts `name`, `kind`, `part`, `reads`, `writes`, `background`,
-`approve_when`, `escalate`, `chairs` and `next`. Reads name steps whose newest reply files are
+`approve_when`, `escalate`, `chairs`, `calls`, `turns`, `requests` and `next`. Reads name steps whose newest reply files are
 handed over.
 Writes may be `"reply"` on produce steps; otherwise a produce step may change the worktree and
 is followed by verify. Approval policy is `any`, `all` or `always`, only on review steps; an
@@ -2823,10 +2878,12 @@ reports it. A process killed outright cannot finalize its record and remains unf
 
 Each run writes `telemetry.jsonl` under `~/.kapellmeister/state/runs/<run>/`: one record per step with its chair, tier, effort, tier source (`default`,
 `pinned`, `sized`, `escalated` or `explicit`), the model CAO reported, durations and verdicts, plus `size`
-and `escalate` records for each decision. Lessons add a `lessons` step record and a
+and `escalate` records for each decision. Calls also record `request-refused` and `turn-limit` events. Lessons add a `lessons` step record and a
 `lessons-proposed` summary (also recorded when collection is skipped); the step uses the `gate` tier. A seated tester adds `test-plan`, `test`,
 `classify-test`, `verdict-test` and any `left-running` records; both tester steps use the `test` tier. With several reviewers,
 their review, nudge, classification and verdict records include `chair_name` (`reviewer-1`, `reviewer-2`, etc.).
+Lead turns and requests carry `turn`; request records also carry `requested_by` and `request`,
+and attribute usage to the called part. Requests do not queue on their chair.
 A worktree recovery adds a `restore` record naming the chair or group, up to ten changed
 paths with a remaining count, and whether the work was restored. Retried step records have
 `retry: 1`. Progress names the changes and announces the restoration and retry.
@@ -2925,7 +2982,8 @@ text was cut. Chairs with no lesson files or skipped candidates add no record.
 A step record's `chair` carries its `address`, `section.chair@ensemble`, when the run plays an ensemble
 file or `km play` plays a standing ensemble; with plain `[chairs]` or an `[ensembles.NAME]` table the
 address is omitted. In a run from an ensemble file, `blocked` and `unblocked` name a chair by that address;
-reviewers keep `reviewer-N`.
+reviewers keep `reviewer-N`. For a request, `blocked` and `unblocked` carry the called `part` and
+dispatched `chair`; `chair_name` is `PART-I`, the request number in its turn.
 
 Beside the telemetry, `result.json` records the `ensemble` the run used (the `-ensemble` name, or the
 standing ensemble's for `km play`; omitted for plain `[chairs]`) and the `repository`: the worktree's
@@ -2957,8 +3015,8 @@ value wins. Progress reports a new or changed blocker once:
 ```
 
 Use the attachment command to inspect and answer the prompt. km only reports it. Telemetry records
-`blocked` and `unblocked` with the step, round, chair, terminal and blocker line. A forced kill or crash
-can leave the session running.
+`blocked` and `unblocked` with the step, round, chair, terminal and blocker line. For requests they
+also identify the called part and dispatched chair. A forced kill or crash can leave the session running.
 
 ## Releasing
 

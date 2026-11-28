@@ -150,7 +150,9 @@ func (e *Engine) walkScore(ctx context.Context, res Result, verify VerifyResult,
 					exit = "done"
 					break
 				}
-				if spec.Writes == "reply" {
+				if len(spec.Calls) > 0 {
+					path, err = e.playCalls(ctx, spec, round, chair, hand)
+				} else if spec.Writes == "reply" {
 					var errs []error
 					errs, err = e.readOnlySteps(ctx, []Step{step})
 					if err == nil {

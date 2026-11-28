@@ -384,6 +384,11 @@ func (p Policy) ForScore(score Score) (Policy, error) {
 		}
 		out.Steps[key] = mergeStep(out.Steps[key], p.custom[step.Name])
 	}
+	for _, part := range score.Parts {
+		if score.Called(part.Name) {
+			out.Steps[score.PartPolicyKey(part.Name)] = StepPolicy{Tier: "medium", Min: "small", Max: "large"}
+		}
+	}
 	for _, name := range sortedKeys(out.Steps) {
 		if err := validateStep(name, out.Steps[name]); err != nil {
 			return p, err

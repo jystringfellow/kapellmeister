@@ -104,7 +104,7 @@ func (e *Engine) startWatcher(ctx context.Context) func() {
 
 func (e *Engine) watchStep(s Step) func() {
 	if s.ChairName == "" {
-		s.ChairName = firstSet(s.Chair.Address, e.playingScore().StepPart(s.Name))
+		s.ChairName = firstSet(s.Chair.Address, s.PartName, e.playingScore().StepPart(s.Name))
 		if s.ChairName == "" && strings.HasPrefix(s.Name, "classify-") {
 			s.ChairName = e.playingScore().Classifier
 		}
@@ -325,5 +325,10 @@ func (e *Engine) reportBlocker(event string, b blockedChair) {
 	} else {
 		e.progress("  unblocked: %s", b.name)
 	}
-	e.record(Record{RunID: e.Config.RunID, Step: event, BlockedStep: b.step.Name, Round: b.step.Round, ChairName: b.step.ChairName, TerminalID: b.terminal.ID, Detail: b.line})
+	rec := Record{RunID: e.Config.RunID, Step: event, BlockedStep: b.step.Name, Round: b.step.Round, ChairName: b.step.ChairName, TerminalID: b.terminal.ID, Detail: b.line}
+	if b.step.RequestedBy != "" {
+		chair := b.step.Chair
+		rec.Part, rec.Chair = b.step.PartName, &chair
+	}
+	e.record(rec)
 }
