@@ -11,3 +11,5 @@ records, usage, timeouts and chairs. We also rejected parsing a harness's own re
 Matching a native subagent run exactly is not the goal.
 
 km plays requests one at a time: a shared worktree cannot reliably attribute a change while two play. Parallel play and a separate worktree per request were not chosen.
+
+See [the decision allowing an opt-in committing lead](2026-11-28-a-score-may-let-a-calls-lead-commit.md).
