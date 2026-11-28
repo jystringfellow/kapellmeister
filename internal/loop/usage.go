@@ -236,9 +236,6 @@ func (m *LogMeter) Open(ctx context.Context, step Step) (close func() Usage, err
 }
 
 func (m *LogMeter) chairWindow(ctx context.Context, step Step) (func(), error) {
-	if step.Concurrent {
-		return nil, ctx.Err()
-	}
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}

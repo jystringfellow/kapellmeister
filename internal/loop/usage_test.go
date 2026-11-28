@@ -271,31 +271,6 @@ func TestConcurrentStepsInOneWorktreeAreAttributedByTheirReplyPath(t *testing.T)
 	requireTokens(t, second(), Tokens{InputTokens: 7, OutputTokens: 158, CacheWriteTokens: 17161, CacheReadTokens: 32489})
 }
 
-func TestConcurrentRequestsOnOneChairOpenTogetherAndKeepTheirOwnUsage(t *testing.T) {
-	m, s, p := usageLog(t, "claude_code")
-	s.Concurrent = true
-	s.Chair.Address = "s.critic@e"
-	other := s
-	other.ReplyPath = RunDirRel("run") + "/lead.turn-1.request-2.md"
-	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
-	defer cancel()
-	first, err := m.Open(ctx, s)
-	if err != nil {
-		t.Fatal(err)
-	}
-	second, err := m.Open(ctx, other)
-	if err != nil {
-		first()
-		t.Fatalf("second request blocked behind the first: %v", err)
-	}
-	appendUsage(t, p, usageFixtureForStep(t, "claude", s))
-	data := bytes.ReplaceAll(usageFixtureForStep(t, "claude", other), []byte(`"input_tokens":2`), []byte(`"input_tokens":7`))
-	appendUsage(t, filepath.Join(filepath.Dir(p), "other.jsonl"), data)
-	firstUsage, secondUsage := first(), second()
-	requireTokens(t, firstUsage, Tokens{InputTokens: 2, OutputTokens: 158, CacheWriteTokens: 17161, CacheReadTokens: 32489})
-	requireTokens(t, secondUsage, Tokens{InputTokens: 7, OutputTokens: 158, CacheWriteTokens: 17161, CacheReadTokens: 32489})
-}
-
 func TestWhenSeveralLogsGrowAndNoneNamesTheReplyPathUsageIsUnknownAsAmbiguous(t *testing.T) {
 	m, s, p := usageLog(t, "claude_code")
 	close := openUsage(t, m, s)

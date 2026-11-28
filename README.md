@@ -1004,13 +1004,14 @@ next = { done = "approved" }
 chair and may have several. Its part table may set `from`, `memory = "fresh"` and
 `optional = false`; resume and its limits are refused. A called part file cannot use step headings
 or `{plan}`, `{inputs}`, `{verify}`, or `{verification}`. Called parts use the medium tier, with
-pins between small and large. `turns` is required and at least one. `requests` is optional and at
+pins between small and large. `turns` is required and at least two. `turns` counts lead turns, and
+the last one plays no requests, so a step allows at most `turns - 1` rounds of requests. `requests` is optional and at
 least one; its default is the number of seated chairs across called parts. `calls` cannot be used
 with `chairs = "all"`, `background`, `escalate`, or `sizes`. The lead may edit the worktree or use
-`writes = "reply"`; its last turn's reply is handed to later steps.
+`writes = "reply"`; it may not commit or switch branches, and the step fails if it does. Its last turn's reply is handed to later steps.
 
 Each turn's brief lists the allowed parts and chair counts, turns left, request limit, and the
-parallel-only rule: dependent work must wait for a later turn. The lead ends its reply with:
+rule that requests play one at a time and dependent work must wait for a later turn. The lead ends its reply with exactly one block, followed only by whitespace:
 
 ````markdown
 ```km-requests
@@ -1018,10 +1019,10 @@ parallel-only rule: dependent work must wait for a later turn. The lead ends its
 ```
 ````
 
-Each brief must be non-empty after trimming whitespace and at most 32 KiB. An empty array ends
+Each brief must be non-empty after trimming whitespace, at most 32 KiB, and contain no control characters except newline and tab. An empty array ends
 the step. Requests in any other form are not played. The last turn must end
 with `[]`; any requests it contains are recorded as `request-refused` and the turn as `turn-limit`,
-both with `turn` and `requested_by` and no chair. An invalid or missing block gets one nudge;
+both with `turn` and `requested_by` and no chair. Every nudge names the block and its JSON shape. An invalid or missing block gets one nudge;
 another miss fails the step. A refused file reply is kept beside it as `<reply file>.refused`.
 For `reply = "message"` the block belongs inside the bracketed
 final message, and must come from the transcript: screen output cannot preserve fences. Questions
@@ -1030,12 +1031,10 @@ a lead asks a person stay in its reply file while the run goes on.
 Before a request turn km checkpoints the worktree and tells each called chair the checkpoint and
 how to run `git diff` against the preceding checkpoint. For an editing lead, km marks new files
 intent-to-add at checkpoints. Request briefs are quoted without substitution; requests in a turn
-run in parallel, on fresh terminals, round robin over each part's chairs. A failed request is
-listed to the lead; a worktree edit is refused by the read-only guard. The run directory holds
+run one at a time, on fresh terminals, round robin over each part's chairs. A failed request is
+listed to the lead; if a chair edits, commits or switches branches, its request fails and km restores the worktree, index and HEAD. The run directory holds
 `STEP.turn-T[-ROUND].md`, `STEP.turn-T.request-I[-ROUND].brief.md`, corresponding request reply
-files, and `STEP[-ROUND].index.md`. The index records each request’s chair and brief at dispatch,
-then its reply or failure at completion. A guard rerun adds an outcome with `retry=1`; the last
-outcome stands. The next prompt names the index and only the previous turn's results. `km play` does not play calls
+files, and `STEP[-ROUND].index.md`. The index records each request's chair and brief at dispatch, then its reply or failure at completion; a request refused on the last turn gets a single line with no chair. The next prompt names the index and only the previous turn's results. `km play` does not play calls
 yet; `km tune` uses its own fixed loop.
 
 ### Research in parallel
@@ -2883,12 +2882,12 @@ and `escalate` records for each decision. Calls also record `request-refused` an
 `classify-test`, `verdict-test` and any `left-running` records; both tester steps use the `test` tier. With several reviewers,
 their review, nudge, classification and verdict records include `chair_name` (`reviewer-1`, `reviewer-2`, etc.).
 Lead turns and requests carry `turn`; request records also carry `requested_by` and `request`,
-and attribute usage to the called part. Requests do not queue on their chair.
+and attribute usage to the called part. Requests play one at a time.
 A worktree recovery adds a `restore` record naming the chair or group, up to ten changed
 paths with a remaining count, and whether the work was restored. Retried step records have
 `retry: 1`. Progress names the changes and announces the restoration and retry.
 `result.json` keeps a `restores` list with the step, round, chairs, paths and outcome
-(`retried` or `failed`); foreground summaries and `km wait` show the restoration and retry.
+(`retried`, `failed` or `request failed`); foreground summaries and `km wait` show the restoration and retry.
 A signal adds an `interrupted` record naming the signal. A signalled test step after gate approval
 also adds `unverified`, recording that the tester did not finish and the gate's approval stands
 unverified.

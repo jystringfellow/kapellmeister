@@ -343,3 +343,74 @@ func TestStatusPutsABlockedRequestOnTheDispatchedCalledChair(t *testing.T) {
 		}
 	}
 }
+
+type callsViolatingStepper struct{ requests int }
+
+func (s *callsViolatingStepper) Release(context.Context, string) error { return nil }
+func (s *callsViolatingStepper) Run(_ context.Context, step loop.Step) (loop.StepResult, error) {
+	text := "```km-requests\n[]\n```"
+	if step.Request > 0 {
+		s.requests++
+		if err := os.WriteFile(filepath.Join(step.Dir, "stray"), []byte("change"), 0600); err != nil {
+			return loop.StepResult{}, err
+		}
+		text = "review"
+	} else if step.Turn == 1 {
+		text = "```km-requests\n[{\"part\":\"critic\",\"brief\":\"inspect\"}]\n```"
+	}
+	err := os.WriteFile(filepath.Join(step.Dir, step.ReplyPath), []byte(text), 0600)
+	return loop.StepResult{TerminalID: "terminal", Status: "completed"}, err
+}
+
+func TestReportCountsARequestThatChangesTheWorktreeOnce(t *testing.T) {
+	worktree := t.TempDir()
+	gitIn(t, worktree, "init", "-q")
+	gitIn(t, worktree, "-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "--allow-empty", "-qm", "initial")
+	score := loop.Score{Name: "sample", Parts: []loop.Part{{Name: "leader", Memory: loop.MemoryFresh}, {Name: "critic", Memory: loop.MemoryFresh}}, Steps: []loop.ScoreStep{{Name: "lead", Kind: loop.KindProduce, Part: "leader", Writes: "reply", Calls: []string{"critic"}, Turns: 2, Exits: []loop.Exit{{Name: "done", To: loop.Approved}}}}}
+	chairs := loop.Chairs{Parts: map[string][]loop.Chair{"leader": {{Provider: "p", Profile: "lead", Model: "alpha", Address: "s.lead@sample"}}, "critic": {{Provider: "p", Profile: "critic", Model: "beta", Address: "s.critic@sample"}}}}
+	var records bytes.Buffer
+	stepper := &callsViolatingStepper{}
+	engine := loop.Engine{Score: score, Config: loop.Config{RunID: "r1", Task: "test", Worktree: worktree, Chairs: chairs, MaxRounds: 1, ReplyGrace: time.Millisecond}, Records: &records, Stepper: stepper}
+	result, err := engine.Run(context.Background())
+	if err != nil || result.Outcome != loop.Approved || stepper.requests != 1 {
+		t.Fatalf("result %+v requests %d error %v", result, stepper.requests, err)
+	}
+	var restore loop.Record
+	for _, line := range strings.Split(strings.TrimSpace(records.String()), "\n") {
+		var rec loop.Record
+		if err := json.Unmarshal([]byte(line), &rec); err != nil {
+			t.Fatal(err)
+		}
+		if rec.Step == "restore" {
+			restore = rec
+		}
+	}
+	if !restore.TreeChanged || !restore.Restored || restore.Error != "worktree modified" || restore.ChairName != "critic-1" || restore.Chair == nil || restore.Chair.Address != "s.critic@sample" || restore.Request != 1 || restore.Turn != 1 {
+		t.Fatalf("restore = %+v", restore)
+	}
+	root := recordRoot(t)
+	dir := partsFixture(t, root, "one", "approved", 1)
+	writeFile(t, filepath.Join(dir, "telemetry.jsonl"), records.String())
+	data, err := json.Marshal(map[string]any{"score": score.Outline(false, false)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeFile(t, filepath.Join(dir, "current.json"), string(data))
+	parts := partsDocument(t, root)
+	critic := partRow(t, parts["rows"].([]any), "critic", "beta")
+	requireNumbers(t, critic, map[string]int{"runs": 1, "steps": stepper.requests, "step_errors": 0})
+	requireNumbers(t, critic["usage"].(map[string]any), map[string]int{"unknown_steps": stepper.requests})
+	if parts["unattributed_steps"] != float64(0) {
+		t.Fatalf("parts = %v", parts)
+	}
+	if err := os.Remove(filepath.Join(dir, "current.json")); err != nil {
+		t.Fatal(err)
+	}
+	parts = partsDocument(t, root)
+	critic = partRow(t, parts["rows"].([]any), "critic", "beta")
+	requireNumbers(t, critic, map[string]int{"runs": 1, "steps": stepper.requests, "step_errors": 0})
+	requireNumbers(t, critic["usage"].(map[string]any), map[string]int{"unknown_steps": stepper.requests})
+	if parts["unattributed_steps"] != float64(0) {
+		t.Fatalf("parts without score = %v", parts)
+	}
+}

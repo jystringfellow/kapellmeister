@@ -168,8 +168,8 @@ func decodeScoreWithPartText(text, path, name string, ownPartText bool) (Score, 
 			if len(*step.Calls) == 0 {
 				return Score{}, scoreError(path, subject, "calls must not be empty")
 			}
-			if step.Turns == nil || *step.Turns < 1 {
-				return Score{}, scoreError(path, subject, "calls requires turns of at least 1")
+			if step.Turns == nil || *step.Turns < 2 {
+				return Score{}, scoreError(path, subject, "calls requires turns of at least 2: the last turn plays no requests")
 			}
 			if step.Requests != nil && *step.Requests < 1 {
 				return Score{}, scoreError(path, subject, "requests must be at least 1")

@@ -10,7 +10,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
-	"sync"
+	"unicode"
 )
 
 type leadRequest struct {
@@ -21,9 +21,13 @@ type leadRequest struct {
 func parseRequests(reply string, allowed []string, limit int) ([]leadRequest, error) {
 	var block strings.Builder
 	found, inside, selected := false, false, false
+	count, closed, trailing := 0, false, false
 	var marker byte
 	var width int
 	for _, line := range strings.Split(reply, "\n") {
+		if closed && strings.TrimSpace(line) != "" {
+			trailing = true
+		}
 		trimmed := strings.TrimLeft(line, " ")
 		indent := len(line) - len(trimmed)
 		if indent <= 3 && len(trimmed) >= 3 && (trimmed[0] == '`' || trimmed[0] == '~') {
@@ -41,12 +45,16 @@ func parseRequests(reply string, allowed []string, limit int) ([]leadRequest, er
 					selected = rest == "km-requests"
 					if selected {
 						found = true
+						count++
 						block.Reset()
 					}
 					continue
 				}
 				if c == marker && n >= width && rest == "" {
 					inside = false
+					if selected {
+						closed = true
+					}
 					selected = false
 					continue
 				}
@@ -62,6 +70,12 @@ func parseRequests(reply string, allowed []string, limit int) ([]leadRequest, er
 	}
 	if !found {
 		return nil, fmt.Errorf("missing km-requests block")
+	}
+	if count > 1 {
+		return nil, fmt.Errorf("exactly one km-requests block is required")
+	}
+	if trailing {
+		return nil, fmt.Errorf("km-requests block must end the reply")
 	}
 	var raw json.RawMessage
 	decoder := json.NewDecoder(strings.NewReader(block.String()))
@@ -120,6 +134,11 @@ func parseRequests(reply string, allowed []string, limit int) ([]leadRequest, er
 		if !hasBrief || bytes.Equal(brief, []byte("null")) || json.Unmarshal(brief, &request.Brief) != nil || strings.TrimSpace(request.Brief) == "" || len(request.Brief) > 32768 {
 			return nil, fmt.Errorf("request %d has invalid brief", i+1)
 		}
+		for _, r := range request.Brief {
+			if unicode.IsControl(r) && r != '\n' && r != '\t' {
+				return nil, fmt.Errorf("request %d has invalid brief", i+1)
+			}
+		}
 		requests = append(requests, request)
 	}
 	return requests, nil
@@ -146,11 +165,11 @@ func callsContract(spec ScoreStep, chairs map[string]int, turn int, message bool
 		noun = "request"
 	}
 	fmt.Fprintf(&out, "Turns left including this one: %d. At most %d %s in one turn.\n", spec.Turns-turn+1, limit, noun)
-	out.WriteString("Every request in a turn runs in parallel; work depending on another request goes in a later turn. Called chairs only reply and never edit the worktree. Requests in any other form are not played.\n")
+	out.WriteString("km plays requests one at a time; none is told another's reply, so dependent work goes in a later turn. Called chairs only reply and never edit the worktree. A request that edits or commits is undone and fails. Requests in any other form are not played.\n")
 	if turn == spec.Turns {
-		out.WriteString("On this last turn no further requests will be played; finish and end with a km-requests fenced block holding [].\n")
+		out.WriteString("On this last turn no further requests will be played; finish and end with exactly one km-requests fenced block holding [], followed only by whitespace.\n")
 	} else {
-		out.WriteString("End your reply with a fenced block with info string km-requests containing a JSON array of {\"part\": \"...\", \"brief\": \"...\"}. Use [] when work is done and no more turns are wanted.\n")
+		out.WriteString("End your reply with exactly one fenced block with info string km-requests containing a JSON array of {\"part\": \"...\", \"brief\": \"...\"}. Use [] when work is done and no more turns are wanted; nothing but whitespace may follow the block.\n")
 	}
 	if message {
 		out.WriteString("Put the block inside the bracketed final message.\n")
@@ -180,11 +199,8 @@ func (e *Engine) playCalls(ctx context.Context, spec ScoreStep, round int, chair
 	if err := os.WriteFile(filepath.Join(e.Config.Worktree, index), nil, 0600); err != nil {
 		return "", err
 	}
-	var indexMu sync.Mutex
 	var indexErr error
 	appendIndex := func(line string) {
-		indexMu.Lock()
-		defer indexMu.Unlock()
 		if indexErr != nil {
 			return
 		}
@@ -222,15 +238,23 @@ func (e *Engine) playCalls(ctx context.Context, spec ScoreStep, round int, chair
 			requests, err = parseRequests(reply, spec.Calls, limit)
 			return err
 		}
+		before, err := e.headState()
+		if err != nil {
+			return "", err
+		}
 		lead := Step{LastTurn: turn == spec.Turns, Name: spec.Name, Round: round, Turn: turn, Chair: chair, ReplyPath: path, Prompt: prompt, Check: check}
 		if spec.Writes == "reply" {
 			errs, guardErr := e.readOnlySteps(ctx, []Step{lead})
 			if guardErr != nil {
-				return "", guardErr
+				err = guardErr
+			} else {
+				err = errs[0]
 			}
-			err = errs[0]
 		} else {
 			_, err = e.step(ctx, lead)
+		}
+		if headErr := e.checkLeadHead(spec, round, turn, before); headErr != nil {
+			return "", headErr
 		}
 		if err != nil {
 			return "", err
@@ -267,48 +291,49 @@ func (e *Engine) playCalls(ctx context.Context, spec ScoreStep, round int, chair
 			if err != nil {
 				return "", err
 			}
-			steps = append(steps, Step{Name: spec.Name, PartName: request.Part, Turn: turn, RequestedBy: spec.Name, Request: i + 1, Concurrent: true, Round: round, Chair: called, ChairName: fmt.Sprintf("%s-%d", request.Part, i+1), ReplyPath: replyPath, Prompt: prompt})
+			steps = append(steps, Step{Name: spec.Name, PartName: request.Part, Turn: turn, RequestedBy: spec.Name, Request: i + 1, Round: round, Chair: called, ChairName: fmt.Sprintf("%s-%d", request.Part, i+1), ReplyPath: replyPath, Prompt: prompt})
 			lines[i] = fmt.Sprintf("turn=%d request=%d part=%s chair=%s brief=%s", turn, i+1, request.Part, firstSet(called.Address, called.String()), briefPath)
 		}
 		if last {
 			e.progress("  %s: turn limit reached", spec.Name)
 			e.record(Record{RunID: e.Config.RunID, Round: round, Step: "turn-limit", Turn: turn, RequestedBy: spec.Name, Detail: "turn limit reached"})
 		} else {
-			for i := range steps {
-				appendIndex(lines[i])
-				steps[i].Ended = func(step Step, err error) {
-					line := fmt.Sprintf("turn=%d request=%d part=%s chair=%s", step.Turn, step.Request, step.PartName, firstSet(step.Chair.Address, step.Chair.String()))
-					if step.Retry > 0 {
-						line += fmt.Sprintf(" retry=%d", step.Retry)
-					}
-					if err != nil {
-						line += " failed=" + cleanText(cancellationReason(ctx, err))
-					} else {
-						line += " reply=" + step.ReplyPath
-					}
-					appendIndex(line)
-				}
+			snapshot, snapErr := e.takeSnapshot()
+			if snapErr != nil {
+				return "", snapErr
 			}
-			if indexErr != nil {
-				return "", indexErr
-			}
-			errs, guardErr := e.readOnlyStepsThen(ctx, steps, nil)
-			if indexErr != nil {
-				return "", indexErr
-			}
-			if guardErr != nil {
-				return "", guardErr
-			}
-			if ctx.Err() != nil {
-				return "", ctx.Err()
+			head, headErr := e.headState()
+			if headErr != nil {
+				return "", headErr
 			}
 			results = "Replies from the previous turn:\n"
 			for i, step := range steps {
-				if errs[i] != nil {
-					reason := cleanText(errs[i].Error())
-					results += fmt.Sprintf("%s %s failed: %s\n", step.PartName, firstSet(step.Chair.Address, step.Chair.String()), reason)
+				if err := ctx.Err(); err != nil {
+					return "", err
+				}
+				appendIndex(lines[i])
+				if indexErr != nil {
+					return "", indexErr
+				}
+				_, reqErr := e.step(ctx, step)
+				reqErr, err = e.guardRequest(snapshot, head, step, reqErr)
+				if err != nil {
+					return "", err
+				}
+				line := fmt.Sprintf("turn=%d request=%d part=%s chair=%s", step.Turn, step.Request, step.PartName, firstSet(step.Chair.Address, step.Chair.String()))
+				if reqErr != nil {
+					line += " failed=" + cleanText(cancellationReason(ctx, reqErr))
+					results += fmt.Sprintf("%s %s failed: %s\n", step.PartName, firstSet(step.Chair.Address, step.Chair.String()), cleanText(reqErr.Error()))
 				} else {
+					line += " reply=" + step.ReplyPath
 					results += fmt.Sprintf("%s %s reply: %s\n", step.PartName, firstSet(step.Chair.Address, step.Chair.String()), step.ReplyPath)
+				}
+				appendIndex(line)
+				if indexErr != nil {
+					return "", indexErr
+				}
+				if err := ctx.Err(); err != nil {
+					return "", err
 				}
 			}
 		}
@@ -325,4 +350,84 @@ func (e *Engine) playCalls(ctx context.Context, spec ScoreStep, round int, chair
 		}
 	}
 	return "", fmt.Errorf("step %s has no turns", spec.Name)
+}
+
+type headState struct{ Commit, Ref string }
+
+func (e *Engine) headState() (headState, error) {
+	commit, err := e.gitOutput("rev-parse", "HEAD")
+	if err != nil {
+		return headState{}, err
+	}
+	ref, err := e.gitOutput("rev-parse", "--symbolic-full-name", "HEAD")
+	if err != nil {
+		return headState{}, err
+	}
+	return headState{strings.TrimSpace(commit), strings.TrimSpace(ref)}, nil
+}
+func (e *Engine) restoreHead(h headState) error {
+	if h.Ref == "HEAD" {
+		return e.git("update-ref", "--no-deref", "HEAD", h.Commit)
+	}
+	if err := e.git("update-ref", h.Ref, h.Commit); err != nil {
+		return err
+	}
+	return e.git("symbolic-ref", "HEAD", h.Ref)
+}
+func (e *Engine) checkLeadHead(spec ScoreStep, round, turn int, before headState) error {
+	after, err := e.headState()
+	if err != nil {
+		return err
+	}
+	if after == before {
+		return nil
+	}
+	err = fmt.Errorf("lead HEAD moved from %s (%s) to %s (%s)", before.Commit, before.Ref, after.Commit, after.Ref)
+	e.record(Record{RunID: e.Config.RunID, Step: spec.Name, Round: round, Turn: turn, Error: err.Error()})
+	return err
+}
+func (e *Engine) guardRequest(snapshot *workSnapshot, before headState, step Step, reqErr error) (error, error) {
+	after, headErr := e.headState()
+	state, stateErr := e.treeState()
+	tree, treeErr := e.currentSnapshotTree(snapshot)
+	if headErr == nil && stateErr == nil && treeErr == nil && after == before && state == snapshot.State && tree == snapshot.Tree {
+		return reqErr, nil
+	}
+	paths, more := []string{"(paths unavailable)"}, 0
+	if treeErr == nil {
+		var err error
+		paths, more, err = e.snapshotPaths(snapshot, tree)
+		if err != nil {
+			paths = []string{"(paths unavailable)"}
+		} else if tree == snapshot.Tree && after != before {
+			paths = []string{"(HEAD only)"}
+		}
+	}
+	chair := step.Chair
+	who := strings.TrimSpace(step.ChairName + " " + chair.String())
+	if err := e.restoreHead(before); err != nil {
+		e.keepSnapshot = true
+		return nil, fmt.Errorf("restore HEAD: %w; saved work tree %s is in %s", err, snapshot.Tree, snapshot.Dir)
+	}
+	if err := e.restoreSnapshot(snapshot); err != nil {
+		return nil, err
+	}
+	e.restores = append(e.restores, Restore{Step: step.Name, Round: step.Round, Chairs: []string{who}, Paths: paths, PathsMore: more, Outcome: "request failed"})
+	e.record(Record{RunID: e.Config.RunID, Step: "restore", Round: step.Round, Turn: step.Turn, Request: step.Request, RequestedBy: step.RequestedBy, ChairName: step.ChairName, Chair: &chair, Paths: paths, PathsMore: more, Restored: true, TreeChanged: true, Error: "worktree modified", Detail: who + ": work restored; request failed"})
+	e.progress("  %s changed the worktree: %s; work restored", who, strings.Join(paths, ", "))
+	if after != before {
+		return fmt.Errorf("moved HEAD from %s (%s) to %s (%s); work restored", before.Commit, before.Ref, after.Commit, after.Ref), nil
+	}
+	return fmt.Errorf("changed the worktree: %s; work restored", strings.Join(paths, ", ")), nil
+}
+
+func callsNudge(last, message bool) string {
+	text := "\nEnd the reply with exactly one km-requests fenced block containing a JSON array of {\"part\": \"...\", \"brief\": \"...\"}; use [] when done. Requests in any other form are not played. Nothing may follow the block.\n"
+	if last {
+		text += "This is the last turn: no further requests will be played; finish with [].\n"
+	}
+	if message {
+		text += "Put the block inside the bracketed final message.\n"
+	}
+	return text
 }

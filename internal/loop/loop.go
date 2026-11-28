@@ -101,13 +101,11 @@ type Chairs struct {
 }
 
 type Step struct {
-	Ended         func(Step, error)
 	LastTurn      bool
 	PartName      string
 	Turn          int
 	RequestedBy   string
 	Request       int
-	Concurrent    bool
 	Check         func(reply, source string) error
 	noNudge       bool
 	NudgedAfter   time.Duration
@@ -729,10 +727,7 @@ func (e *Engine) step(ctx context.Context, s Step) (StepResult, error) {
 		nudge.Prompt = nudgePrompt(s.ReplyPath)
 		var refused replyRefused
 		if errors.As(err, &refused) {
-			nudge.Prompt = fmt.Sprintf("Your reply was refused: %s. End the whole reply with a km-requests fenced block containing a JSON array of {\"part\": \"...\", \"brief\": \"...\"}; use [] when done. Requests in any other form are not played.\n", refused.reason)
-			if s.LastTurn {
-				nudge.Prompt += "This is the last turn: no further requests will be played; finish with [].\n"
-			}
+			nudge.Prompt = fmt.Sprintf("Your reply was refused: %s.\n", refused.reason)
 			out.replyWait = 0
 			if s.Chair.Reply != ReplyMessage {
 				if renameErr := os.Rename(filepath.Join(e.Config.Worktree, s.ReplyPath), filepath.Join(e.Config.Worktree, s.ReplyPath+".refused")); renameErr != nil && !errors.Is(renameErr, os.ErrNotExist) {
@@ -743,6 +738,9 @@ func (e *Engine) step(ctx context.Context, s Step) (StepResult, error) {
 		}
 		if s.Chair.Reply == ReplyMessage && !errors.As(err, &refused) {
 			nudge.Prompt = nudgeFor(out.replySource, out.replyCause)
+		}
+		if s.Check != nil {
+			nudge.Prompt += callsNudge(s.LastTurn, s.Chair.Reply == ReplyMessage)
 		}
 		nudge.noNudge, nudge.NudgedAfter = true, out.replyWait
 		var nudged StepResult
@@ -1019,9 +1017,6 @@ func (e *Engine) readOnlyStepsThen(ctx context.Context, steps []Step, then func(
 		for i, step := range steps {
 			wg.Go(func() {
 				_, errs[i] = e.step(ctx, step)
-				if step.Ended != nil {
-					step.Ended(step, errs[i])
-				}
 				if errs[i] == nil && then != nil {
 					then(i)
 				}

@@ -2072,6 +2072,9 @@ func hideFlags(fs *flag.FlagSet, names ...string) {
 func printRestores(w io.Writer, restores []loop.Restore) {
 	for _, r := range restores {
 		outcome := "step retried"
+		if r.Outcome == "request failed" {
+			outcome = "request failed"
+		}
 		if r.Outcome == "failed" {
 			outcome = "step failed without retry"
 			for _, prior := range restores {

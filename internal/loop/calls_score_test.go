@@ -14,22 +14,22 @@ func TestCallsScoreValidatesDeclaredPartsAndLimits(t *testing.T) {
 		valid      bool
 	}{
 		{"valid", "calls = [\"critic\"]\nturns = 999999\nrequests = 2", true},
-		{"empty", "calls = []\nturns = 1", false},
-		{"duplicate", "calls = [\"critic\", \"critic\"]\nturns = 1", false},
-		{"invalid", "calls = [\"bad name\"]\nturns = 1", false},
-		{"reserved", "calls = [\"podium\"]\nturns = 1", false},
-		{"classifier", "calls = [\"classifier\"]\nturns = 1", false},
-		{"built in", "calls = [\"reviewer\"]\nturns = 1", false},
-		{"own part", "calls = [\"lead\"]\nturns = 1", false},
+		{"empty", "calls = []\nturns = 2", false},
+		{"duplicate", "calls = [\"critic\", \"critic\"]\nturns = 2", false},
+		{"invalid", "calls = [\"bad name\"]\nturns = 2", false},
+		{"reserved", "calls = [\"podium\"]\nturns = 2", false},
+		{"classifier", "calls = [\"classifier\"]\nturns = 2", false},
+		{"built in", "calls = [\"reviewer\"]\nturns = 2", false},
+		{"own part", "calls = [\"lead\"]\nturns = 2", false},
 		{"missing turns", "calls = [\"critic\"]", false},
 		{"zero turns", "calls = [\"critic\"]\nturns = 0", false},
-		{"zero requests", "calls = [\"critic\"]\nturns = 1\nrequests = 0", false},
+		{"zero requests", "calls = [\"critic\"]\nturns = 2\nrequests = 0", false},
 		{"turns alone", "turns = 1", false},
 		{"requests alone", "requests = 1", false},
-		{"all chairs", "calls = [\"critic\"]\nturns = 1\nchairs = \"all\"\nwrites = \"reply\"", false},
-		{"escalate", "calls = [\"critic\"]\nturns = 1\nescalate = true", false},
-		{"background", "calls = [\"critic\"]\nturns = 1\nbackground = true\nwrites = \"reply\"", false},
-		{"sizes", "calls = [\"critic\"]\nturns = 1\nsizes = true", false},
+		{"all chairs", "calls = [\"critic\"]\nturns = 2\nchairs = \"all\"\nwrites = \"reply\"", false},
+		{"escalate", "calls = [\"critic\"]\nturns = 2\nescalate = true", false},
+		{"background", "calls = [\"critic\"]\nturns = 2\nbackground = true\nwrites = \"reply\"", false},
+		{"sizes", "calls = [\"critic\"]\nturns = 2\nsizes = true", false},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -132,6 +132,13 @@ func TestMissingCalledPartFileReportsItsPath(t *testing.T) {
 	}
 	_, err := LoadScore("x", ScoreSource{Home: home})
 	if err == nil || !strings.Contains(err.Error(), filepath.Join(home, "parts/critic.md")) || !strings.Contains(err.Error(), "step lead") {
+		t.Fatalf("error = %v", err)
+	}
+}
+
+func TestCallsRequireTwoTurnsBecauseLastTurnPlaysNoRequests(t *testing.T) {
+	_, err := decodeScore("[[steps]]\nname='lead'\nkind='produce'\npart='lead'\ncalls=['critic']\nturns=1\nnext={done='approved'}\n", "score.toml", "example")
+	if err == nil || !strings.Contains(err.Error(), "last turn plays no requests") {
 		t.Fatalf("error = %v", err)
 	}
 }
