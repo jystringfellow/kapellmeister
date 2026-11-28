@@ -128,7 +128,7 @@ func TestRunResultReportsLeadCommitsAndUncommittedChangesFromBase(t *testing.T) 
 			}
 			var output bytes.Buffer
 			finishRun(&output, sum)
-			if !strings.Contains(output.String(), "2 commit(s) since the base are on the worktree's HEAD; nothing is pushed") {
+			if !strings.Contains(output.String(), "2 commit(s) since the base are on the worktree's HEAD; km pushed nothing") {
 				t.Fatalf("output %s", output.String())
 			}
 		})

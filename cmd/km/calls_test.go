@@ -429,7 +429,7 @@ func TestScoreShowAndEnsembleCheckDisplayCommittingLead(t *testing.T) {
 	}
 	for _, args := range [][]string{{"ensemble", "check", "-worktree", s.Worktree, ensemblePath}, {"ensemble", "check", "-json", "-worktree", s.Worktree, ensemblePath}} {
 		code, out := runCheck(t, args...)
-		if code != 0 || !strings.Contains(out, "the lead of step lead may commit") || !strings.Contains(out, "nothing is pushed") {
+		if code != 0 || !strings.Contains(out, "the lead of step lead may commit") || !strings.Contains(out, "km pushes nothing") {
 			t.Fatalf("check %v: %d %s", args, code, out)
 		}
 	}
@@ -445,7 +445,7 @@ func TestCommitNoticesAppearInRehearseAuditionAndRunOnlyWhenEnabled(t *testing.T
 			}
 			writeFile(t, filepath.Join(loop.Home(), "scores/calls.toml"), "[[steps]]\nname='lead'\nkind='produce'\npart='lead'\ncalls=['critic']\nturns=2\n"+key+"next={done='approved'}\n")
 			writeFile(t, filepath.Join(loop.Home(), "ensembles/score.toml"), "score='calls'\n[sections.strings.chairs.lead]\npart='lead'\nagents=['codex']\n[sections.strings.chairs.critic]\npart='critic'\nagents=['codex']\n")
-			notice := "the lead of step lead may commit; the run leaves those commits on the worktree's HEAD; nothing is pushed"
+			notice := "the lead of step lead may commit; the run leaves those commits on the worktree's HEAD; km pushes nothing"
 			for name, invoke := range map[string]func() error{
 				"rehearse": func() error {
 					return rehearseCommand([]string{"-worktree", s.Worktree, "-ensemble", "score", "-task", "probe", "-cao", unreachableCAO})

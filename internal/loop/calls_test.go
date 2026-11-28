@@ -1097,7 +1097,7 @@ func TestCommittingLeadCheckpointShowsCommittedRangeAndOnlyDirtyCheckpoint(t *te
 		t.Fatal(err)
 	}
 	dirty, err := e.leadLookAt(spec, second)
-	if err != nil || !strings.Contains(dirty.Line, "Checkpoint") || !strings.Contains(dirty.Line, "git diff "+second.Head+" "+dirty.Head) {
+	if err != nil || !strings.Contains(dirty.Line, "Checkpoint") || dirty.Head != second.Head || strings.Contains(dirty.Line, "git diff "+second.Head+" "+dirty.Head) {
 		t.Fatalf("dirty: %+v %v", dirty, err)
 	}
 	legacy, err := e.leadLookAt(ScoreStep{}, previous)

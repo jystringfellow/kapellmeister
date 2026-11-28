@@ -383,7 +383,7 @@ func (s Score) CommitNotes() []string {
 	var notes []string
 	for _, step := range s.Steps {
 		if step.Commits {
-			notes = append(notes, "the lead of step "+step.Name+" may commit; the run leaves those commits on the worktree's HEAD; nothing is pushed")
+			notes = append(notes, "the lead of step "+step.Name+" may commit; the run leaves those commits on the worktree's HEAD; km pushes nothing")
 		}
 	}
 	return notes

@@ -1894,7 +1894,7 @@ func printHeadMoved(w io.Writer, sum ensembleSummary) {
 	head, _ := gitOutput(sum.Worktree, "rev-parse", "--short", sum.Head)
 	subject, _ := gitOutput(sum.Worktree, "log", "-1", "--format=%s", sum.Head)
 	if sum.LeadMayCommit && len(sum.Commits) > 0 {
-		fmt.Fprintf(w, "  HEAD moved: %s → %s %q — %d commit(s) since the base are on the worktree's HEAD; nothing is pushed\n", base, head, subject, len(sum.Commits))
+		fmt.Fprintf(w, "  HEAD moved: %s → %s %q — %d commit(s) since the base are on the worktree's HEAD; km pushed nothing\n", base, head, subject, len(sum.Commits))
 	} else {
 		fmt.Fprintf(w, "  HEAD moved: %s → %s %q — the run's changes are in that commit\n", base, head, subject)
 	}

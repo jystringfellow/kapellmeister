@@ -1010,14 +1010,19 @@ least one; its default is the number of seated chairs across called parts. `call
 with `chairs = "all"`, `background`, `escalate`, or `sizes`. The lead may edit the worktree or use
 `writes = "reply"`; it may not commit or switch branches, and the step fails if it does, unless the score opts the lead into commits as described below. Its last turn's reply is handed to later steps.
 
-A worktree-editing `calls` produce step may set `commits = true`. Its lead may commit, but may not
-push, stash, amend, rebase, reset, change branches or otherwise rewrite history. After each turn km
-checks that HEAD is unchanged or a descendant of its starting HEAD on the same branch; it cannot
-check whether a push occurred. Called chairs remain read-only. They receive the lead's current HEAD
-and a diff command for commits since the previous turn, plus a checkpoint when uncommitted changes
-remain. Later steps and the result count changes from the run's starting base commit. The run leaves
-commits on the worktree's HEAD; nothing is pushed. A follow-up run with `-worktree` uses its current
-HEAD as its base, so `-score review` sees only changes since that commit.
+A worktree-editing `calls` produce step may set `commits = true`. Its lead may commit, and is told
+never to push, pull, merge, stash, amend, rebase, reset, create branches, switch branches, or
+rewrite history in any other way. km enforces one thing: after each lead turn, HEAD is unchanged or
+a descendant of its starting HEAD on the same branch state, or the step fails naming both HEADs.
+The rest of that list is instruction only. km cannot see a push, and a stash, a tag, a merge, or a
+commit made on another branch before switching back all pass the check. Called chairs remain
+read-only. They receive the lead's current HEAD, a diff command for the lead's commits since the
+previous turn when it made any, and a checkpoint when uncommitted changes remain. Later steps and
+the result count changes from the run's starting base commit. The run leaves commits on the
+worktree's HEAD; km pushes nothing. `km ensemble check`, `km rehearse`, `km audition` and the run
+banner say so, and `km ensemble check -json` lists it under `notes`. A follow-up run with
+`-worktree` uses its current HEAD as its base, so `-score review` sees only changes since that
+commit.
 
 Each turn's brief lists the allowed parts and chair counts, turns left, request limit, and the
 rule that requests play one at a time and dependent work must wait for a later turn. The lead ends its reply with exactly one block, followed only by whitespace:
@@ -2876,7 +2881,7 @@ Run records (`config.json`, `telemetry.jsonl`, `current.json`, `result.json` and
 `<state dir>/runs/<run id>/`. Tester scratch lives separately in `<state dir>/scratch/<run id>/`
 and is removed when the run ends approved; otherwise it is kept and the run says where. Detached
 runs also keep `output.log` (complete stdout and stderr) and `launch.json` (the run id, worktree,
-base branch and task text passed to their run process). A `launch.json` whose run id is empty or
+base commit, base branch and task text passed to their run process). A `launch.json` whose run id is empty or
 not a single path element is refused. They publish `current.json` before preflight and record failures from that point.
 Once `telemetry.jsonl` is created, `km run` and `km play`
 write a start record and leave `result.json` on normal completion, failure or interruption, including
@@ -3008,7 +3013,8 @@ compares the final tree against that base, including untracked non-ignored files
 during the run. The result's `commits` lists commit SHAs from the base to the final HEAD, oldest first; lead turn records also list their commits. Generating this report uses a temporary index and leaves the worktree's index unchanged.
 If HEAD moves, the result also records `head` and `head_moved: true`, and km prints
 `  HEAD moved: <base short> → <head short> "<subject>" — the run's changes are in that commit`.
-For a score that permits lead commits, the line instead reports the number of commits on the worktree's HEAD and that nothing is pushed.
+For a score that permits lead commits, the line instead reports the number of commits on the worktree's HEAD and that km pushed nothing.
+A failed run of any score also records `head`, `head_moved`, `commits` and `diff_stat` against the base, and prints the worktree and its diff stat.
 km leaves the commit and worktree in place; the existing tree check still fails a read-only step
 that moves HEAD.
 

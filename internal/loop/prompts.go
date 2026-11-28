@@ -7,7 +7,7 @@ import (
 )
 
 const neverCommitLine = "Never commit, push, stash, create branches, or switch branches.\n"
-const mayCommitLine = "You may commit in this worktree. Never push, stash, amend, rebase, reset, create branches, switch branches, or rewrite history in any other way.\n"
+const mayCommitLine = "You may commit in this worktree. Never push, pull, merge, stash, amend, rebase, reset, create branches, switch branches, or rewrite history in any other way.\n"
 
 const ground = `You are the %s in a kapellmeister engineering loop, working in this git worktree.
 First read and follow every agent instruction file at the repository root (AGENTS.md, CLAUDE.md, GEMINI.md, .github/copilot-instructions.md, and any others present), including those your tool does not load by itself.

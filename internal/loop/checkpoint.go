@@ -27,7 +27,10 @@ func (e *Engine) leadLookAt(spec ScoreStep, previous lookAt) (lookAt, error) {
 	if err != nil {
 		return lookAt{}, err
 	}
-	line := "The lead's HEAD is " + cp.Head + ". Run `git diff " + previous.Head + " " + cp.Head + "` to see what the lead committed since the previous turn."
+	line := "The lead's HEAD is " + cp.Head + "."
+	if previous.Head != cp.Head {
+		line += " Run `git diff " + previous.Head + " " + cp.Head + "` to see what the lead committed since the previous turn."
+	}
 	if strings.TrimSpace(status) != "" {
 		line += "\n" + cp.Line
 	}
