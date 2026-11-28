@@ -39,3 +39,11 @@ func TestOutcomeLinePrintsAReasonWithoutControlCharacters(t *testing.T) {
 		t.Fatalf("%q", out.String())
 	}
 }
+
+func TestARunFilesRestoreIsPrintedAsRunFiles(t *testing.T) {
+	var out bytes.Buffer
+	printRestores(&out, []loop.Restore{{Step: "draft", Round: 1, Chairs: []string{"critic-2 p:critic"}, Paths: []string{".kapellmeister/runs/r/draft-1.index.md"}, Outcome: "request failed", RunFiles: true}})
+	if !strings.Contains(out.String(), "1 run files changed") || !strings.Contains(out.String(), "run files restored, request failed") || strings.Contains(out.String(), "paths changed") {
+		t.Fatal(out.String())
+	}
+}

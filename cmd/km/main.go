@@ -2088,6 +2088,10 @@ func printRestores(w io.Writer, restores []loop.Restore) {
 		if r.PathsMore > 0 {
 			more = fmt.Sprintf(" (+%d more)", r.PathsMore)
 		}
+		if r.RunFiles {
+			fmt.Fprintf(w, "  restored  %s[%d] %s: %d run files changed (%s)%s, run files restored, %s\n", r.Step, r.Round, strings.Join(r.Chairs, ", "), len(r.Paths)+r.PathsMore, strings.Join(r.Paths, ", "), more, outcome)
+			continue
+		}
 		if r.Outcome == "restore failed" {
 			fmt.Fprintf(w, "  not restored  %s[%d] %s: %d paths changed (%s)%s, work NOT restored; saved in %s, step failed\n", r.Step, r.Round, strings.Join(r.Chairs, ", "), len(r.Paths)+r.PathsMore, strings.Join(r.Paths, ", "), more, r.Saved)
 			continue
