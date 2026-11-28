@@ -1032,7 +1032,7 @@ Before a request turn km checkpoints the worktree and tells each called chair th
 how to run `git diff` against the preceding checkpoint. For an editing lead, km marks new files
 intent-to-add at checkpoints. Request briefs are quoted without substitution; requests in a turn
 run one at a time, on fresh terminals, round robin over each part's chairs. A failed request is
-listed to the lead; if a chair edits, commits or switches branches, its request fails and km restores the worktree, index and HEAD. The run directory holds
+listed to the lead; if a chair edits, commits or switches branches, its request fails and km restores the worktree, index and HEAD. The lead is told only that the request changed the worktree or moved HEAD; the paths and refs are in the `restore` record. If the restore fails, or the run directory is gone after a request, the step fails naming the chair. km does not guard ignored files, git config, stashes, or refs other than HEAD: every worktree of a repository shares its refs, so km cannot tell a chair's change from another worktree's and must not undo it. The run directory holds
 `STEP.turn-T[-ROUND].md`, `STEP.turn-T.request-I[-ROUND].brief.md`, corresponding request reply
 files, and `STEP[-ROUND].index.md`. The index records each request's chair and brief at dispatch, then its reply or failure at completion; a request refused on the last turn gets a single line with no chair. The next prompt names the index and only the previous turn's results. `km play` does not play calls
 yet; `km tune` uses its own fixed loop.

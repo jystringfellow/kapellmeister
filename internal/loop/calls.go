@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -131,12 +132,16 @@ func parseRequests(reply string, allowed []string, limit int) ([]leadRequest, er
 		if !hasPart || bytes.Equal(part, []byte("null")) || json.Unmarshal(part, &request.Part) != nil || !slices.Contains(allowed, request.Part) {
 			return nil, fmt.Errorf("request %d has invalid part", i+1)
 		}
-		if !hasBrief || bytes.Equal(brief, []byte("null")) || json.Unmarshal(brief, &request.Brief) != nil || strings.TrimSpace(request.Brief) == "" || len(request.Brief) > 32768 {
+		if !hasBrief || bytes.Equal(brief, []byte("null")) || json.Unmarshal(brief, &request.Brief) != nil {
+			return nil, fmt.Errorf("request %d has invalid brief", i+1)
+		}
+		request.Brief = strings.ReplaceAll(request.Brief, "\r\n", "\n")
+		if strings.TrimSpace(request.Brief) == "" || len(request.Brief) > 32768 {
 			return nil, fmt.Errorf("request %d has invalid brief", i+1)
 		}
 		for _, r := range request.Brief {
 			if unicode.IsControl(r) && r != '\n' && r != '\t' {
-				return nil, fmt.Errorf("request %d has invalid brief", i+1)
+				return nil, fmt.Errorf("request %d has invalid brief: control character %U; only newline and tab are allowed", i+1, r)
 			}
 		}
 		requests = append(requests, request)
@@ -320,6 +325,9 @@ func (e *Engine) playCalls(ctx context.Context, spec ScoreStep, round int, chair
 				if err != nil {
 					return "", err
 				}
+				if _, err := os.Stat(filepath.Join(e.Config.Worktree, index)); err != nil {
+					return "", fmt.Errorf("request %d by %s left the run directory unreadable: %w", step.Request, requestChair(step), err)
+				}
 				line := fmt.Sprintf("turn=%d request=%d part=%s chair=%s", step.Turn, step.Request, step.PartName, firstSet(step.Chair.Address, step.Chair.String()))
 				if reqErr != nil {
 					line += " failed=" + cleanText(cancellationReason(ctx, reqErr))
@@ -404,21 +412,38 @@ func (e *Engine) guardRequest(snapshot *workSnapshot, before headState, step Ste
 		}
 	}
 	chair := step.Chair
-	who := strings.TrimSpace(step.ChairName + " " + chair.String())
-	if err := e.restoreHead(before); err != nil {
-		e.keepSnapshot = true
-		return nil, fmt.Errorf("restore HEAD: %w; saved work tree %s is in %s", err, snapshot.Tree, snapshot.Dir)
+	who := requestChair(step)
+	change := "changed the worktree"
+	if after != before {
+		change = fmt.Sprintf("moved HEAD from %s (%s) to %s (%s)", before.Commit, before.Ref, after.Commit, after.Ref)
 	}
-	if err := e.restoreSnapshot(snapshot); err != nil {
-		return nil, err
+	restore := Record{RunID: e.Config.RunID, Step: "restore", Round: step.Round, Turn: step.Turn, Request: step.Request, RequestedBy: step.RequestedBy, ChairName: step.ChairName, Chair: &chair, Paths: paths, PathsMore: more, TreeChanged: true, Error: "worktree modified"}
+	restoreErr := e.restoreHead(before)
+	if restoreErr != nil {
+		e.keepSnapshot = true
+		restoreErr = fmt.Errorf("restore HEAD: %w; saved work tree %s is in %s", restoreErr, snapshot.Tree, snapshot.Dir)
+	} else {
+		restoreErr = e.restoreSnapshot(snapshot)
+	}
+	if restoreErr != nil {
+		e.restores = append(e.restores, Restore{Step: step.Name, Round: step.Round, Chairs: []string{who}, Paths: paths, PathsMore: more, Outcome: "failed"})
+		restore.Detail = who + ": " + change + "; work not restored; step failed"
+		e.record(restore)
+		return nil, fmt.Errorf("request %d by %s %s: %w", step.Request, who, change, restoreErr)
 	}
 	e.restores = append(e.restores, Restore{Step: step.Name, Round: step.Round, Chairs: []string{who}, Paths: paths, PathsMore: more, Outcome: "request failed"})
-	e.record(Record{RunID: e.Config.RunID, Step: "restore", Round: step.Round, Turn: step.Turn, Request: step.Request, RequestedBy: step.RequestedBy, ChairName: step.ChairName, Chair: &chair, Paths: paths, PathsMore: more, Restored: true, TreeChanged: true, Error: "worktree modified", Detail: who + ": work restored; request failed"})
-	e.progress("  %s changed the worktree: %s; work restored", who, strings.Join(paths, ", "))
+	restore.Restored = true
+	restore.Detail = who + ": " + change + "; work restored; request failed"
+	e.record(restore)
+	e.progress("  %s %s: %s; work restored", who, change, strings.Join(paths, ", "))
 	if after != before {
-		return fmt.Errorf("moved HEAD from %s (%s) to %s (%s); work restored", before.Commit, before.Ref, after.Commit, after.Ref), nil
+		return errors.New("moved HEAD; work restored"), nil
 	}
-	return fmt.Errorf("changed the worktree: %s; work restored", strings.Join(paths, ", ")), nil
+	return errors.New("changed the worktree; work restored"), nil
+}
+
+func requestChair(step Step) string {
+	return strings.TrimSpace(step.ChairName + " " + step.Chair.String())
 }
 
 func callsNudge(last, message bool) string {
