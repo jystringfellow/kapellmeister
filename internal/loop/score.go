@@ -29,6 +29,7 @@ const (
 )
 
 type ScoreStep struct {
+	Commits     bool
 	Calls       []string
 	Turns       int
 	Requests    int
@@ -242,12 +243,13 @@ type ScoreOutline struct {
 }
 
 type StepOutline struct {
-	Calls []string          `json:"calls,omitempty"`
-	Turns int               `json:"turns,omitempty"`
-	Name  string            `json:"name"`
-	Kind  string            `json:"kind"`
-	Part  string            `json:"part,omitempty"`
-	Next  map[string]string `json:"next,omitempty"`
+	Commits bool              `json:"commits,omitempty"`
+	Calls   []string          `json:"calls,omitempty"`
+	Turns   int               `json:"turns,omitempty"`
+	Name    string            `json:"name"`
+	Kind    string            `json:"kind"`
+	Part    string            `json:"part,omitempty"`
+	Next    map[string]string `json:"next,omitempty"`
 }
 
 func (s Score) Outline(verify, strict bool) ScoreOutline {
@@ -260,7 +262,7 @@ func (s Score) Outline(verify, strict bool) ScoreOutline {
 		for _, exit := range step.Exits {
 			next[exit.Name] = exit.To
 		}
-		out.Steps = append(out.Steps, StepOutline{Name: step.Name, Kind: string(step.Kind), Part: step.Part, Next: next, Calls: step.Calls, Turns: step.Turns})
+		out.Steps = append(out.Steps, StepOutline{Name: step.Name, Kind: string(step.Kind), Part: step.Part, Next: next, Calls: step.Calls, Turns: step.Turns, Commits: step.Commits})
 		if verify && step.Kind == KindProduce && step.Writes != "reply" {
 			out.Steps = append(out.Steps, StepOutline{Name: "verify", Kind: "verify"})
 		}
@@ -375,4 +377,14 @@ func (s Score) CallsStep() (ScoreStep, bool) {
 		}
 	}
 	return ScoreStep{}, false
+}
+
+func (s Score) CommitNotes() []string {
+	var notes []string
+	for _, step := range s.Steps {
+		if step.Commits {
+			notes = append(notes, "the lead of step "+step.Name+" may commit; the run leaves those commits on the worktree's HEAD; nothing is pushed")
+		}
+	}
+	return notes
 }

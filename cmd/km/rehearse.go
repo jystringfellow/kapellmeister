@@ -74,6 +74,9 @@ func rehearseCommand(args []string) error {
 		return err
 	}
 	printScoreFiles(os.Stdout, s.Score.Files, seated)
+	for _, note := range s.Score.Score.CommitNotes() {
+		fmt.Fprintln(os.Stdout, note)
+	}
 	printExcluded(os.Stdout, wt)
 	ctx, stop := loop.SignalContext(context.Background(), os.Interrupt, syscall.SIGTERM, syscall.SIGHUP)
 	defer stop()

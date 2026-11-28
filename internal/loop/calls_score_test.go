@@ -142,3 +142,29 @@ func TestCallsRequireTwoTurnsBecauseLastTurnPlaysNoRequests(t *testing.T) {
 		t.Fatalf("error = %v", err)
 	}
 }
+
+func TestCommitsIsOnlyAllowedOnCallsStepsThatEditTheWorktree(t *testing.T) {
+	base := "[[steps]]\nname='lead'\nkind='produce'\npart='lead'\n%s\nnext={done='approved'}\n"
+	for _, keys := range []string{"commits=true", "calls=['critic']\nturns=2\nwrites='reply'\ncommits=true"} {
+		_, err := decodeScore(strings.Replace(base, "%s", keys, 1), "score.toml", "example")
+		if err == nil || !strings.Contains(err.Error(), "commits is only for a calls step that edits the worktree") {
+			t.Fatalf("%s: %v", keys, err)
+		}
+	}
+	score, err := decodeScore(strings.Replace(base, "%s", "calls=['critic']\nturns=2\ncommits=true", 1), "score.toml", "example")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, kind := range []string{"review", "decide", "test"} {
+		_, err := decodeScore("[[steps]]\nname='lead'\nkind='"+kind+"'\npart='lead'\ncommits=false\n", "score.toml", "example")
+		if err == nil || !strings.Contains(err.Error(), "commits is only for a calls step that edits the worktree") {
+			t.Fatalf("%s: %v", kind, err)
+		}
+	}
+	if !score.Outline(false, false).Steps[0].Commits {
+		t.Fatal("outline omits commits")
+	}
+	if !strings.Contains(score.File(), "commits = true") {
+		t.Fatalf("missing commits: %s", score.File())
+	}
+}

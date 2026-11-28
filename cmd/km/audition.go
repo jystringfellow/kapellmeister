@@ -56,6 +56,9 @@ func auditionCommand(args []string) error {
 			return err
 		}
 	}
+	for _, note := range s.Score.Score.CommitNotes() {
+		fmt.Fprintln(os.Stdout, note)
+	}
 	if *timeout == 0 {
 		*timeout = s.PreflightTimeout
 	}

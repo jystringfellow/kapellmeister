@@ -8,7 +8,32 @@ import (
 	"strings"
 )
 
-type lookAt struct{ Ref, Line string }
+type lookAt struct{ Ref, Line, Head string }
+
+func (e *Engine) leadLookAt(spec ScoreStep, previous lookAt) (lookAt, error) {
+	cp, err := e.checkpoint(previous.Ref, spec.Writes != "reply")
+	if err != nil || !spec.Commits {
+		return cp, err
+	}
+	cp.Head, err = e.gitOutput("rev-parse", "HEAD")
+	if err != nil {
+		return lookAt{}, err
+	}
+	cp.Head = strings.TrimSpace(cp.Head)
+	if previous.Head == "" {
+		return cp, nil
+	}
+	status, err := e.gitOutput("status", "--porcelain=v1", "--untracked-files=all")
+	if err != nil {
+		return lookAt{}, err
+	}
+	line := "The lead's HEAD is " + cp.Head + ". Run `git diff " + previous.Head + " " + cp.Head + "` to see what the lead committed since the previous turn."
+	if strings.TrimSpace(status) != "" {
+		line += "\n" + cp.Line
+	}
+	cp.Line = line
+	return cp, nil
+}
 
 func (e *Engine) checkpoint(previous string, edits bool) (lookAt, error) {
 	if edits {

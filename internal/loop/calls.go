@@ -4,9 +4,11 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -214,7 +216,7 @@ func (e *Engine) playCalls(ctx context.Context, spec ScoreStep, round int, chair
 			indexErr = err
 		}
 	}
-	previous, err := e.checkpoint("", spec.Writes != "reply")
+	previous, err := e.leadLookAt(spec, lookAt{})
 	if err != nil {
 		return "", err
 	}
@@ -243,6 +245,24 @@ func (e *Engine) playCalls(ctx context.Context, spec ScoreStep, round int, chair
 			return "", err
 		}
 		lead := Step{LastTurn: turn == spec.Turns, Name: spec.Name, Round: round, Turn: turn, Chair: chair, ReplyPath: path, Prompt: prompt, Check: check}
+		if spec.Commits {
+			cursor := before.Commit
+			lead.commits = func() []string {
+				after, err := e.headState()
+				if err != nil || after.Ref != before.Ref {
+					return nil
+				}
+				if _, err := e.gitOutput("--no-replace-objects", "merge-base", "--is-ancestor", cursor, after.Commit); err != nil {
+					return nil
+				}
+				out, err := e.gitOutput("--no-replace-objects", "rev-list", "--reverse", "--topo-order", cursor+".."+after.Commit)
+				if err != nil {
+					return nil
+				}
+				cursor = after.Commit
+				return strings.Fields(out)
+			}
+		}
 		if spec.Writes == "reply" {
 			errs, guardErr := e.readOnlySteps(ctx, []Step{lead})
 			if guardErr != nil {
@@ -265,7 +285,7 @@ func (e *Engine) playCalls(ctx context.Context, spec ScoreStep, round int, chair
 		last := turn == spec.Turns
 		var cp lookAt
 		if !last {
-			cp, err = e.checkpoint(previous.Ref, spec.Writes != "reply")
+			cp, err = e.leadLookAt(spec, previous)
 			if err != nil {
 				return "", err
 			}
@@ -381,6 +401,16 @@ func (e *Engine) checkLeadHead(spec ScoreStep, round, turn int, before headState
 	}
 	if after == before {
 		return nil
+	}
+	if spec.Commits && after.Ref == before.Ref {
+		_, ancestorErr := e.gitOutput("--no-replace-objects", "merge-base", "--is-ancestor", before.Commit, after.Commit)
+		if ancestorErr == nil {
+			return nil
+		}
+		var exit *exec.ExitError
+		if !errors.As(ancestorErr, &exit) || exit.ExitCode() != 1 {
+			return ancestorErr
+		}
 	}
 	err = fmt.Errorf("lead HEAD moved from %s (%s) to %s (%s)", before.Commit, before.Ref, after.Commit, after.Ref)
 	e.record(Record{RunID: e.Config.RunID, Step: spec.Name, Round: round, Turn: turn, Error: err.Error()})

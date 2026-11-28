@@ -16,6 +16,7 @@ import (
 )
 
 type checkResult struct {
+	Notes    []string       `json:"notes,omitempty"`
 	Borrowed []borrowedPart `json:"borrowed,omitempty"`
 	Schema   int            `json:"schema"`
 	Kind     string         `json:"kind"`
@@ -90,6 +91,9 @@ func checkCommand(kind string, args []string, in io.Reader, out, stderr io.Write
 			}
 			fmt.Fprintln(out)
 		}
+		for _, note := range result.Notes {
+			fmt.Fprintln(out, plain(note))
+		}
 		if result.Reason != "" {
 			fmt.Fprintf(out, "ok, not ready: %s\n", plain(result.Reason))
 		} else {
@@ -134,6 +138,15 @@ func checkContent(result *checkResult, label, content, worktree string, stderr i
 	if err := checkNativeDefinitions(worktree, spec, portable, stderr); err != nil {
 		return fmt.Errorf("%s: %w", label, err)
 	}
+	score := loop.DefaultScore()
+	if spec.Score != "" {
+		loaded, _, err := loop.LoadScoreLenient(spec.Score, source)
+		if err != nil {
+			return err
+		}
+		score = loaded.Score
+	}
+	result.Notes = score.CommitNotes()
 	result.Reason = reason
 	*result.Ready = reason == ""
 	return nil
