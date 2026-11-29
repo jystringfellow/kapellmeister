@@ -1008,9 +1008,10 @@ or `{plan}`, `{inputs}`, `{verify}`, or `{verification}`. Called parts use the m
 pins between small and large. `turns` is required and at least two. `turns` counts lead turns, and
 the last one plays no requests, so a step allows at most `turns - 1` rounds of requests. `requests` is optional and at
 least one; its default is the number of seated chairs across called parts. `calls` cannot be used
-with `chairs = "all"`, `background`, `escalate`, or `sizes`. `parallel` is an integer of at least one, valid only with `calls`; it defaults to 4 because a lead
-usually asks for 2 to 4 requests per turn and the limit bounds the number of agent terminals running
-at once. The lead may edit the worktree or use
+with `chairs = "all"`, `background`, `escalate`, or `sizes`. `parallel` is the most requests of one
+turn that play at once: an integer of at least one, valid only with `calls`. It defaults to 4,
+because a lead usually asks for 2 to 4 requests per turn and the limit bounds how many agent
+terminals run at once; `parallel = 1` plays them one at a time. The lead may edit the worktree or use
 `writes = "reply"`; it may not commit or switch branches, and the step fails if it does, unless the score opts the lead into commits as described below. Its last turn's reply is handed to later steps.
 
 A worktree-editing `calls` produce step may set `commits = true`. Its lead may commit, and is told
@@ -1053,8 +1054,9 @@ intent-to-add at checkpoints. Request briefs are quoted without substitution; re
 run on fresh terminals, round robin over each part's chairs. Up to `parallel` requests run at once;
 each chair handles one at a time, and chairs sharing an address count as one. A later request on a
 free chair can overtake one waiting for its chair. Replies and index completion lines are presented
-in request order, and one failure does not lose other replies. Progress reports starts and individual
-durations. With two or more requests and `parallel` above 1, km cannot tell which chair changed the
+in request order, and one failure does not lose other replies. With `parallel` above 1, progress
+shows when a turn's requests start and each one's chair, outcome and duration, and the index's
+completion lines carry each duration. With two or more requests and `parallel` above 1, km cannot tell which chair changed the
 worktree, HEAD or run files: it restores the work, names all chairs and fails every request in the
 batch. Set `parallel = 1` for exact attribution. Replies are kept only after their batch passes, so
 km cannot detect one request overwriting or planting another reply in the same batch. Before listing

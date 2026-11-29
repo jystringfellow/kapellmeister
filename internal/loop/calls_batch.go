@@ -34,7 +34,10 @@ func (e *Engine) playCallBatch(ctx context.Context, spec ScoreStep, steps []Step
 	}
 	files, err := e.readRunFiles(kept)
 	if err != nil {
-		return "", kept, err
+		if len(steps) == 1 {
+			return "", kept, fmt.Errorf("read km's run files before request %d: %w", steps[0].Request, err)
+		}
+		return "", kept, fmt.Errorf("read km's run files before requests %s: %w", batchRequests(steps), err)
 	}
 	noun := "requests"
 	if len(steps) == 1 {
@@ -108,7 +111,7 @@ func (e *Engine) playCallBatch(ctx context.Context, spec ScoreStep, steps []Step
 		if guardErr != nil {
 			return "", kept, guardErr
 		}
-		if info, err := os.Lstat(runDir); err != nil || !info.IsDir() || !os.SameFile(dirInfo, info) {
+		if info, err := os.Lstat(runDir); err != nil || !info.IsDir() || len(steps) > 1 && !os.SameFile(dirInfo, info) {
 			if len(steps) == 1 {
 				return "", kept, e.recordRunDirectoryLost(steps[0])
 			}
@@ -119,7 +122,7 @@ func (e *Engine) playCallBatch(ctx context.Context, spec ScoreStep, steps []Step
 			if len(steps) == 1 {
 				return "", kept, fmt.Errorf("request %d by %s changed km's run files: %w", steps[0].Request, requestChair(steps[0]), err)
 			}
-			return "", kept, fmt.Errorf("batch %s changed km's run files: %w", batchChairs(active), err)
+			return "", kept, fmt.Errorf("%s: a request in this batch changed km's run files; km cannot tell which one made the change: %w", batchChairs(active), err)
 		}
 		if len(changed) > 0 {
 			if len(steps) == 1 {
@@ -186,6 +189,14 @@ func batchChairs(steps []Step) string {
 	}
 	return strings.Join(names, ", ")
 }
+func batchRequests(steps []Step) string {
+	numbers := make([]string, len(steps))
+	for i, s := range steps {
+		numbers[i] = fmt.Sprint(s.Request)
+	}
+	return strings.Join(numbers, ", ")
+}
+
 func batchChairList(steps []Step) []string {
 	names := make([]string, len(steps))
 	for i, s := range steps {
