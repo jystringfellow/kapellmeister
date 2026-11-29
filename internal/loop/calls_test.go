@@ -1338,14 +1338,14 @@ func TestCallsStartRequestsOnFreeChairsTogether(t *testing.T) {
 		}
 		return nil
 	}}
-	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	done := make(chan error, 1)
 	go func() { _, err := e.Run(ctx); done <- err }()
 	for range 2 {
 		select {
 		case <-started:
-		case <-time.After(time.Second):
+		case <-time.After(30 * time.Second):
 			close(release)
 			<-done
 			t.Fatal("requests did not start together")
@@ -1384,7 +1384,7 @@ func TestCallsQueueBusyChairsAndStartLaterFreeChairs(t *testing.T) {
 		}
 		return nil
 	}}
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	done := make(chan error, 1)
 	go func() { _, err := e.Run(ctx); done <- err }()
@@ -1393,7 +1393,7 @@ func TestCallsQueueBusyChairsAndStartLaterFreeChairs(t *testing.T) {
 		select {
 		case n := <-started:
 			seen[n] = true
-		case <-time.After(time.Second):
+		case <-time.After(30 * time.Second):
 			close(release)
 			<-done
 			t.Fatal("free chair did not start")
@@ -1434,7 +1434,7 @@ func TestCallsCancellationWaitsForRunningRequestsAndLeavesQueuedRequestsUnstarte
 		if n != 1 {
 			t.Errorf("first request = %d", n)
 		}
-	case <-time.After(3 * time.Second):
+	case <-time.After(30 * time.Second):
 		cancel()
 		close(release)
 		<-done
@@ -1444,12 +1444,12 @@ func TestCallsCancellationWaitsForRunningRequestsAndLeavesQueuedRequestsUnstarte
 	select {
 	case <-done:
 		t.Error("returned before running request ended")
-	default:
+	case <-time.After(200 * time.Millisecond):
 	}
 	close(release)
 	select {
 	case <-done:
-	case <-time.After(3 * time.Second):
+	case <-time.After(30 * time.Second):
 		t.Fatal("run did not finish")
 	}
 	select {

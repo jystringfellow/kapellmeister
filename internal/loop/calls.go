@@ -175,7 +175,7 @@ func callsContract(spec ScoreStep, chairs map[string]int, turn int, message bool
 	if spec.parallel() == 1 {
 		out.WriteString("km plays requests one at a time; none is told another's reply, so dependent work goes in a later turn. Called chairs only reply and never edit the worktree. A request that edits or commits is undone and fails. Requests in any other form are not played.\n")
 	} else {
-		fmt.Fprintf(&out, "km plays up to %d requests at once, each chair playing one at a time; none is told another's reply, so dependent work goes in a later turn. Called chairs only reply and never edit the worktree. When a turn has more than one request, a change to the worktree, HEAD or km's run files is undone and fails every request of that turn. Requests in any other form are not played.\n", spec.parallel())
+		fmt.Fprintf(&out, "km plays up to %d requests at once, each chair playing one at a time; none is told another's reply, so dependent work goes in a later turn. Called chairs only reply and never edit the worktree. A request that edits or commits is undone and fails. When a turn has more than one request, km cannot tell which one made a change, so a change to the worktree, HEAD or km's run files is undone and fails every request of that turn. Requests in any other form are not played.\n", spec.parallel())
 	}
 	if turn == spec.Turns {
 		out.WriteString("On this last turn no further requests will be played; finish and end with exactly one km-requests fenced block holding [], followed only by whitespace.\n")

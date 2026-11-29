@@ -121,3 +121,12 @@ func TestAOneRequestTurnNamesTheRequestWhenKmsRunFilesCannotBeRead(t *testing.T)
 		t.Fatalf("err %v", err)
 	}
 }
+
+func TestParallelCallsContractTellsTheLeadASingleEditingRequestFails(t *testing.T) {
+	sequential := callsContract(ScoreStep{Calls: []string{"critic"}, Turns: 2, Parallel: 1}, map[string]int{"critic": 2}, 1, false)
+	parallel := callsContract(ScoreStep{Calls: []string{"critic"}, Turns: 2, Parallel: 3}, map[string]int{"critic": 2}, 1, false)
+	const want = "A request that edits or commits is undone and fails."
+	if !strings.Contains(sequential, want) || !strings.Contains(parallel, want) {
+		t.Fatalf("sequential %s\nparallel %s", sequential, parallel)
+	}
+}
