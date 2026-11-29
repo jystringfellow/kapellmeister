@@ -85,7 +85,7 @@ func TestASeatCallThatTimesOutFallsBackWithoutRetrying(t *testing.T) {
 		t.Fatalf("seats=%d next=%d", seats, *next)
 	}
 }
-func TestACAOErrorBeforeTheFirstCueFallsBack(t *testing.T) {
+func TestACAORequestErrorBeforeTheFirstCueDoesNotFallBack(t *testing.T) {
 	e, f, s, next := fallbackEngine(t)
 	f.errFor = func(s Step) error {
 		if s.Chair.Provider == "first" {
@@ -93,39 +93,57 @@ func TestACAOErrorBeforeTheFirstCueFallsBack(t *testing.T) {
 		}
 		return nil
 	}
-	if _, err := e.replayStep(context.Background(), s, true, false); err != nil {
-		t.Fatal(err)
-	}
-	if *next != 1 {
-		t.Fatal("no fallback")
+	if _, err := e.replayStep(context.Background(), s, true, false); err == nil || *next != 0 {
+		t.Fatalf("err=%v replacements=%d", err, *next)
 	}
 }
 
-func TestAccessErrorsNeverReplaceAChair(t *testing.T) {
-	for _, status := range []int{401, 403} {
+func TestCAORequestErrorsNeverReplaceAChair(t *testing.T) {
+	for _, status := range []int{400, 401, 403, 404, 409, 422, 429} {
 		t.Run(fmt.Sprint(status), func(t *testing.T) {
 			for _, duringSeat := range []bool{true, false} {
 				e, f, s, next := fallbackEngine(t)
-				accessErr := &cao.HTTPError{Status: status, Body: "access denied"}
+				requestErr := &cao.HTTPError{Status: status, Body: "request failed"}
 				if duringSeat {
 					e.Fallback.Seat = func(_ context.Context, c Chair, _ string) (Seat, error) {
 						if c.Provider == "first" {
-							return Seat{}, accessErr
+							return Seat{}, requestErr
 						}
 						return Seat{TerminalID: "watched"}, nil
 					}
 				} else {
 					f.errFor = func(step Step) error {
 						if step.Chair.Provider == "first" {
-							return reuseRefusedError{accessErr}
+							return reuseRefusedError{requestErr}
 						}
 						return nil
 					}
 				}
 				_, err := e.replayStep(context.Background(), s, false, false)
-				if !errors.Is(err, accessErr) || *next != 0 {
+				if !errors.Is(err, requestErr) || *next != 0 {
 					t.Fatalf("duringSeat=%v err=%v replacements=%d", duringSeat, err, *next)
 				}
+			}
+		})
+	}
+}
+
+func TestATimedOutTurnDoesNotFallBackDespiteLastPaneText(t *testing.T) {
+	for _, deadline := range []error{
+		context.DeadlineExceeded,
+		&cao.HTTPError{Method: "POST", Path: "/terminals/run-step", Status: 504, Kind: "timeout"},
+	} {
+		t.Run(deadline.Error(), func(t *testing.T) {
+			e, f, s, next := fallbackEngine(t)
+			f.errFor = func(step Step) error {
+				if step.Chair.Provider == "first" {
+					return deadline
+				}
+				return nil
+			}
+			_, err := e.replayStep(context.Background(), s, false, false)
+			if !errors.Is(err, context.DeadlineExceeded) || *next != 0 {
+				t.Fatalf("err=%v replacements=%d", err, *next)
 			}
 		})
 	}

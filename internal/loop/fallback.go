@@ -54,14 +54,14 @@ func (e *Engine) watched(c Chair) ([]string, bool) {
 	return e.Fallback.Watched(c.Address)
 }
 func (e *Engine) fallbackOn(c Chair) bool { _, ok := e.watched(c); return ok && e.Fallback.On }
-func accessError(err error) bool {
+func requestError(err error) bool {
 	var httpErr *cao.HTTPError
-	return errors.As(err, &httpErr) && (httpErr.Status == http.StatusUnauthorized || httpErr.Status == http.StatusForbidden)
+	return errors.As(err, &httpErr) && httpErr.Status >= http.StatusBadRequest && httpErr.Status < http.StatusInternalServerError
 }
 
 func (e *Engine) providerFailure(ctx context.Context, s Step, out StepResult, err error) error {
 	var refused replyRefused
-	if err == nil || ctx.Err() != nil || stopped(err) != nil || errors.As(err, &refused) || errors.Is(err, ErrReuseRefused) || accessError(err) {
+	if err == nil || ctx.Err() != nil || stopped(err) != nil || errors.As(err, &refused) || errors.Is(err, ErrReuseRefused) || requestError(err) || errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) {
 		return err
 	}
 	later, ok := e.watched(s.Chair)
@@ -88,7 +88,7 @@ func (e *Engine) seatForTurn(ctx context.Context, s Step) (Seat, error) {
 			}
 			seat.TerminalID = ""
 		}
-		if ctx.Err() != nil || errors.Is(err, context.DeadlineExceeded) || accessError(err) {
+		if ctx.Err() != nil || errors.Is(err, context.DeadlineExceeded) || requestError(err) && !transientSeatFailure(err, e.Fallback.Session) {
 			return seat, err
 		}
 		if !transientSeatFailure(err, e.Fallback.Session) {

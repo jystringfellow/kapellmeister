@@ -926,7 +926,9 @@ Processing terminals, terminals waiting for an answer, permission dialogs, rejec
 ordinary timeouts, missing or refused replies, guard failures and cancellation do not trigger
 fallback. A failed terminal boot also tries the next agent after transient CAO errors receive
 the usual preflight retries or another boot error is retried once; a boot timeout is not retried
-on that provider. HTTP 401 and 403 failures do not trigger mid-run fallback.
+on that provider. CAO HTTP 4xx request failures do not trigger mid-run fallback.
+The availability message wording has not been verified against live provider output;
+formatted or wrapped messages may not match the fixed patterns.
 
 The next agent must be available or a permitted `provider:profile[:model]` entry. km reuses a
 passed preflight, skips providers already blocked in the run, and keeps the replacement in the

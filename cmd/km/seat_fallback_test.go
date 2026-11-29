@@ -23,20 +23,20 @@ import (
 )
 
 type fallbackCAO struct {
-	stopProvider string
-	stopBoot     bool
-	stoppedIDs   map[string]bool
-	profileURL   string
-	beforeSeat   func(cao.Launch)
-	fake         playCAO
-	mu           sync.Mutex
-	blocked      map[string]bool
-	pane         string
-	checked      map[string]int
-	launches     []cao.Launch
-	sessions     map[string]string
-	deleted      []string
-	failPodium   bool
+	stopProvider   string
+	stopBootStatus int
+	stoppedIDs     map[string]bool
+	profileURL     string
+	beforeSeat     func(cao.Launch)
+	fake           playCAO
+	mu             sync.Mutex
+	blocked        map[string]bool
+	pane           string
+	checked        map[string]int
+	launches       []cao.Launch
+	sessions       map[string]string
+	deleted        []string
+	failPodium     bool
 }
 
 func (f *fallbackCAO) serve(t *testing.T) *httptest.Server {
@@ -50,8 +50,8 @@ func (f *fallbackCAO) serve(t *testing.T) *httptest.Server {
 			f.mu.Lock()
 			defer f.mu.Unlock()
 			provider := r.URL.Query().Get("provider")
-			if f.stopBoot && provider == f.stopProvider {
-				http.Error(w, "boot \u001b[31mrefused\u202e", 400)
+			if f.stopBootStatus != 0 && provider == f.stopProvider {
+				http.Error(w, "boot \u001b[31mrefused\u202e", f.stopBootStatus)
 				return
 			}
 			id := fmt.Sprintf("mid-%d", len(f.sessions))

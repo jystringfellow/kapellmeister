@@ -191,7 +191,7 @@ func TestAMidRunExhaustedListNamesEveryAgentAndProviderTried(t *testing.T) {
 	}
 }
 func TestAMidRunSeatFailureIsReportedWithACleanBootError(t *testing.T) {
-	f := &fallbackCAO{stopProvider: "pa", stopBoot: true}
+	f := &fallbackCAO{stopProvider: "pa", stopBootStatus: 503}
 	_, args := fallbackFixture(t, f, false)
 	out, err := captureStdout(t, func() error { return runCommand(args) })
 	if err != nil {
@@ -199,6 +199,15 @@ func TestAMidRunSeatFailureIsReportedWithACleanBootError(t *testing.T) {
 	}
 	if !strings.Contains(out, "a (pa) could not be seated at review round 1 (boot error:") || strings.Contains(out, "\u202e") || strings.Contains(out, "\x1b") {
 		t.Fatal(out)
+	}
+}
+
+func TestAMidRunInvalidSeatRequestFailsWithoutReplacingTheChair(t *testing.T) {
+	f := &fallbackCAO{stopProvider: "pa", stopBootStatus: 400}
+	_, args := fallbackFixture(t, f, false)
+	out, err := captureStdout(t, func() error { return runCommand(args) })
+	if err == nil || !strings.Contains(out, "HTTP 400") || strings.Contains(out, "takes the seat") {
+		t.Fatalf("err=%v out=%s", err, out)
 	}
 }
 
