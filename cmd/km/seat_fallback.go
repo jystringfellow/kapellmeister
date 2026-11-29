@@ -244,12 +244,6 @@ func seatCandidate(ctx context.Context, client *cao.Client, s loop.Settings, spe
 	if err != nil {
 		return m, err
 	}
-	if scope == "this run" {
-		m.Chair.Tier = original.Chair.Tier
-		m.Chair.Timeout = original.Chair.Timeout
-		m.Chair.Focus = original.Chair.Focus
-		m.Chair.Reply = original.Chair.Reply
-	}
 	if blocked[m.Chair.Provider] {
 		return m, fmt.Errorf("skipped: provider %s was BLOCKED in %s", m.Chair.Provider, scope)
 	}

@@ -80,7 +80,16 @@ func (e *Engine) seatForTurn(ctx context.Context, s Step) (Seat, error) {
 			}
 			seat.TerminalID = ""
 		}
-		if ctx.Err() != nil || !transientSeatFailure(err, e.Fallback.Session) || n >= len(seatRetryBackoff) {
+		if ctx.Err() != nil || errors.Is(err, context.DeadlineExceeded) {
+			return seat, err
+		}
+		if !transientSeatFailure(err, e.Fallback.Session) {
+			if n == 0 {
+				continue
+			}
+			return seat, err
+		}
+		if n >= len(seatRetryBackoff) {
 			return seat, err
 		}
 		timer := time.NewTimer(seatRetryBackoff[n])
@@ -117,6 +126,9 @@ func (e *Engine) replaceStopped(ctx context.Context, s *Step, err error, p Fallb
 	p.MemoryLost = decl.Memory == MemoryResume
 	chair, nextErr := e.Fallback.Next(ctx, stop, p)
 	if nextErr != nil {
+		if p.Saved != "" {
+			os.RemoveAll(p.Saved)
+		}
 		return nextErr
 	}
 	for _, line := range stop.Lines {
@@ -177,10 +189,16 @@ func (e *Engine) replayStep(ctx context.Context, s Step, editing, commits bool) 
 		}
 		if snapshot != nil {
 			if restoreErr := e.restoreHead(head); restoreErr != nil {
-				return out, fmt.Errorf("%w; partial work saved in %s", restoreErr, p.Saved)
+				if p.Saved != "" {
+					return out, fmt.Errorf("%w; partial work saved in %s", restoreErr, p.Saved)
+				}
+				return out, restoreErr
 			}
 			if restoreErr := e.restoreSnapshot(snapshot); restoreErr != nil {
-				return out, fmt.Errorf("%w; partial work saved in %s", restoreErr, p.Saved)
+				if p.Saved != "" {
+					return out, fmt.Errorf("%w; partial work saved in %s", restoreErr, p.Saved)
+				}
+				return out, restoreErr
 			}
 		}
 	}

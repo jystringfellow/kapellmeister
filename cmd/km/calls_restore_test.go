@@ -72,3 +72,13 @@ func TestUnattributedRunFilesRestoreNamesEveryFailedRequest(t *testing.T) {
 		}
 	}
 }
+
+func TestAReplayedRestoreIsPrintedAsReplayed(t *testing.T) {
+	for _, runFiles := range []bool{false, true} {
+		var out bytes.Buffer
+		printRestores(&out, []loop.Restore{{Step: "review", Round: 1, Chairs: []string{"first:a"}, Paths: []string{"damage"}, Outcome: "replayed", RunFiles: runFiles}})
+		if !strings.Contains(out.String(), "replayed on the next agent") {
+			t.Fatal(out.String())
+		}
+	}
+}

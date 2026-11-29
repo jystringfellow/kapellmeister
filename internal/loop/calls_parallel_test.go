@@ -1,11 +1,151 @@
 package loop
 
 import (
+	"context"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 )
+
+func TestAnInterruptedBatchReportsItsFailedRestoreAndSavedWork(t *testing.T) {
+	e, f, _ := callsGuardEngine(t, 2)
+	e.Score.Steps[0].Parallel = 2
+	e.Config.Chairs.Parts["critic"] = []Chair{{Address: "one"}, {Address: "two"}}
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	secondStarted := make(chan struct{})
+	f.contextActions = map[string]func(context.Context, Step) error{"draft": func(ctx context.Context, s Step) error {
+		if s.Request == 0 {
+			f.write(s.ReplyPath, "```km-requests\n[{\"part\":\"critic\",\"brief\":\"a\"},{\"part\":\"critic\",\"brief\":\"b\"}]\n```")
+			return nil
+		}
+		f.write(s.ReplyPath, "reply")
+		if s.Request == 2 {
+			close(secondStarted)
+			<-ctx.Done()
+			return nil
+		}
+		<-secondStarted
+		f.write("stray", "damage")
+		head, err := e.headState()
+		if err != nil {
+			t.Error(err)
+			cancel()
+			return nil
+		}
+		lock, err := e.gitOutput("rev-parse", "--git-path", head.Ref+".lock")
+		if err != nil {
+			t.Error(err)
+			cancel()
+			return nil
+		}
+		lock = strings.TrimSpace(lock)
+		if !filepath.IsAbs(lock) {
+			lock = filepath.Join(s.Dir, lock)
+		}
+		if err := os.WriteFile(lock, nil, 0600); err != nil {
+			t.Error(err)
+		}
+		t.Cleanup(func() { os.Remove(lock) })
+		cancel()
+		return nil
+	}}
+	t.Cleanup(func() {
+		if e.snapshotDir != "" {
+			os.RemoveAll(e.snapshotDir)
+		}
+	})
+	result, err := e.Run(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(result.Reason, "restore HEAD:") || e.snapshotDir == "" || !strings.Contains(result.Reason, e.snapshotDir) {
+		t.Errorf("restore failure and saved work missing from result: %+v", result)
+	}
+	if len(result.Restores) != 1 || result.Restores[0].Outcome != "restore failed" || result.Restores[0].Saved != e.snapshotDir {
+		t.Errorf("restores %+v", result.Restores)
+	}
+	index, err := os.ReadFile(filepath.Join(result.RunDir, "draft-1.index.md"))
+	if err != nil || strings.Count(string(index), " failed=") != 2 || strings.Contains(string(index), " reply=") || !strings.Contains(string(index), "restore HEAD:") {
+		t.Fatalf("index=%s err=%v", index, err)
+	}
+}
+
+func TestABatchThatCannotStartARequestKeepsEveryOutcomeInItsIndex(t *testing.T) {
+	for _, round := range []string{"initial", "replay"} {
+		t.Run(round, func(t *testing.T) {
+			e, f, _ := callsGuardEngine(t, 3)
+			e.Score.Steps[0].Parallel = 2
+			e.Config.Chairs.Parts["critic"] = []Chair{{Address: "one"}, {Address: "two"}, {Address: "three"}}
+			lastChair := "three"
+			if round == "replay" {
+				first := Chair{Address: "one", Provider: "first", Profile: "a"}
+				current := first
+				e.Config.Chairs.Parts["critic"] = []Chair{first, {Address: "two"}}
+				lastChair = "one"
+				e.Fallback = &SeatFallback{
+					On:      true,
+					Watched: func(addr string) ([]string, bool) { return []string{"b"}, addr == first.Address },
+					Current: func(c Chair) Chair {
+						if c.Address == first.Address {
+							return current
+						}
+						return c
+					},
+					Next: func(context.Context, *ProviderStop, FallbackPoint) (Chair, error) {
+						current.Provider, current.Profile = "second", "b"
+						return current, nil
+					},
+					Seat: func(context.Context, Chair, string) (Seat, error) { return Seat{TerminalID: "watched"}, nil },
+				}
+				f.errFor = func(s Step) error {
+					if s.Request == 1 && s.Chair.Provider == "first" {
+						return &ProviderStop{Chair: s.Chair, Text: "Usage limit reached"}
+					}
+					return nil
+				}
+			}
+			planted := make(chan struct{})
+			f.actions["draft"] = func(s Step) {
+				switch s.Request {
+				case 0:
+					f.write(s.ReplyPath, "```km-requests\n[{\"part\":\"critic\",\"brief\":\"a\"},{\"part\":\"critic\",\"brief\":\"b\"},{\"part\":\"critic\",\"brief\":\"c\"}]\n```")
+				case 1:
+					if s.Chair.Provider == "first" {
+						f.write(s.ReplyPath, "partial")
+						close(planted)
+						return
+					}
+					path := filepath.Join(s.Dir, strings.Replace(s.ReplyPath, "request-1", "request-3", 1))
+					if err := os.Mkdir(path, 0700); err != nil {
+						t.Error(err)
+					}
+					if err := os.WriteFile(filepath.Join(path, "child"), []byte("x"), 0600); err != nil {
+						t.Error(err)
+					}
+					f.write(s.ReplyPath, "reply one")
+					if round == "initial" {
+						close(planted)
+					}
+				case 2:
+					<-planted
+					f.write(s.ReplyPath, "reply two")
+				default:
+					t.Errorf("request %d should not have started", s.Request)
+				}
+			}
+			result := run(t, e)
+			if result.Outcome != Failed || !strings.Contains(result.Reason, "directory not empty") {
+				t.Fatalf("result %+v", result)
+			}
+			index, err := os.ReadFile(filepath.Join(result.RunDir, "draft-1.index.md"))
+			if err != nil || strings.Count(string(index), " reply=") != 2 || !strings.Contains(string(index), "request=3 part=critic chair="+lastChair+" failed=not started:") {
+				t.Fatalf("index=%s err=%v", index, err)
+			}
+		})
+	}
+}
 
 func replaceWithRealCopy(t *testing.T, dir string) {
 	t.Helper()

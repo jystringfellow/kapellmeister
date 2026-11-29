@@ -2136,6 +2136,9 @@ func printRestores(w io.Writer, restores []loop.Restore) {
 		if r.Outcome == "request failed" {
 			outcome = "request failed"
 		}
+		if r.Outcome == "replayed" {
+			outcome = "replayed on the next agent"
+		}
 		if r.Outcome == "failed" {
 			outcome = "step failed without retry"
 			for _, prior := range restores {

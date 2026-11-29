@@ -1095,6 +1095,10 @@ func (e *Engine) readOnlyStepsThen(ctx context.Context, steps []Step, then func(
 		for {
 			var wg sync.WaitGroup
 			for _, i := range pending {
+				if e.Fallback != nil && e.Fallback.Current != nil {
+					steps[i].Chair = e.Fallback.Current(steps[i].Chair)
+				}
+				names[i] = strings.TrimSpace(steps[i].ChairName + " " + steps[i].Chair.String())
 				wg.Go(func() {
 					_, errs[i] = e.step(ctx, steps[i])
 					if errs[i] == nil && then != nil {
@@ -1103,6 +1107,11 @@ func (e *Engine) readOnlyStepsThen(ctx context.Context, steps []Step, then func(
 				})
 			}
 			wg.Wait()
+			s = steps[0]
+			who = s.Name + " chair " + s.Chair.String()
+			if len(steps) > 1 {
+				who = s.Name + " chairs " + strings.Join(names, ", ")
+			}
 			var cut []int
 			for i, err := range errs {
 				if stopped(err) != nil && e.fallbackOn(steps[i].Chair) {
@@ -1124,6 +1133,11 @@ func (e *Engine) readOnlyStepsThen(ctx context.Context, steps []Step, then func(
 					return nil, fmt.Errorf("%s modified the worktree; HEAD moved", who)
 				}
 			}
+			cutNames := make([]string, 0, len(cut))
+			for _, i := range cut {
+				cutNames = append(cutNames, names[i])
+			}
+			cutChair, cutChairName := steps[cut[0]].Chair, steps[cut[0]].ChairName
 			for _, i := range cut {
 				errs[i] = e.replaceStopped(ctx, &steps[i], errs[i], FallbackPoint{})
 			}
@@ -1131,10 +1145,29 @@ func (e *Engine) readOnlyStepsThen(ctx context.Context, steps []Step, then func(
 				break
 			}
 			if !unchanged {
+				paths, more := []string{"(paths unavailable)"}, 0
+				if treeErr == nil {
+					if p, m, err := e.snapshotPaths(snapshot, tree); err == nil {
+						paths, more = p, m
+					}
+				}
+				suffix := ""
+				if more > 0 {
+					suffix = fmt.Sprintf(" (+%d more)", more)
+				}
+				e.progress("  %s cut off after changing the worktree: %s%s", strings.Join(cutNames, ", "), strings.Join(paths, ", "), suffix)
 				if err := e.restoreSnapshot(snapshot); err != nil {
 					return nil, err
 				}
-				e.record(Record{RunID: e.Config.RunID, Step: "restore", Round: s.Round, Restored: true, Detail: "cut-off turns restored before provider fallback"})
+				outcome := "failed"
+				for _, i := range cut {
+					if errs[i] == nil {
+						outcome = "replayed"
+						break
+					}
+				}
+				e.restores = append(e.restores, Restore{Step: s.Name, Round: s.Round, Chairs: cutNames, Paths: paths, PathsMore: more, Outcome: outcome})
+				e.record(Record{RunID: e.Config.RunID, Step: "restore", Round: s.Round, ChairName: cutChairName, Chair: &cutChair, Paths: paths, PathsMore: more, TreeChanged: true, Restored: true, Detail: strings.Join(cutNames, ", ") + ": cut-off work restored; " + outcome})
 			}
 			pending = nil
 			for _, i := range cut {
@@ -1144,17 +1177,6 @@ func (e *Engine) readOnlyStepsThen(ctx context.Context, steps []Step, then func(
 			}
 			if len(pending) == 0 {
 				break
-			}
-		}
-		if e.Fallback != nil && e.Fallback.Current != nil {
-			for i := range steps {
-				steps[i].Chair = e.Fallback.Current(steps[i].Chair)
-				names[i] = strings.TrimSpace(steps[i].ChairName + " " + steps[i].Chair.String())
-			}
-			s = steps[0]
-			who = s.Name + " chair " + s.Chair.String()
-			if len(steps) > 1 {
-				who = s.Name + " chairs " + strings.Join(names, ", ")
 			}
 		}
 
@@ -1200,7 +1222,7 @@ func (e *Engine) readOnlyStepsThen(ctx context.Context, steps []Step, then func(
 		} else if attempt > 0 {
 			detail = "work restored; failed after a second change"
 		}
-		e.restores = append(e.restores, Restore{Step: s.Name, Round: s.Round, Chairs: names, Paths: paths, PathsMore: more, Outcome: outcome})
+		e.restores = append(e.restores, Restore{Step: s.Name, Round: s.Round, Chairs: append([]string(nil), names...), Paths: paths, PathsMore: more, Outcome: outcome})
 		chair := s.Chair
 		e.record(Record{RunID: e.Config.RunID, Round: s.Round, Step: "restore", ChairName: s.ChairName, Chair: &chair, Paths: paths, PathsMore: more, Restored: true, Detail: who + ": " + detail})
 		if !canRetry {

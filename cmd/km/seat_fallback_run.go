@@ -16,6 +16,7 @@ import (
 
 type runSeatFallback struct {
 	mu                sync.Mutex
+	nextMu            sync.Mutex
 	client            *cao.Client
 	worktree          string
 	settings          loop.Settings
@@ -105,12 +106,13 @@ func (r *runSeatFallback) hooks(session string) *loop.SeatFallback {
 	}
 }
 func (r *runSeatFallback) next(ctx context.Context, stop *loop.ProviderStop, p loop.FallbackPoint) (loop.Chair, error) {
-	r.mu.Lock()
-	defer r.mu.Unlock()
+	r.nextMu.Lock()
+	defer r.nextMu.Unlock()
 	if err := ctx.Err(); err != nil {
 		return loop.Chair{}, err
 	}
 	addr := stop.Chair.Address
+	r.mu.Lock()
 	index := -1
 	for i, m := range r.members {
 		if m.Address(r.spec.Name) == addr {
@@ -119,10 +121,12 @@ func (r *runSeatFallback) next(ctx context.Context, stop *loop.ProviderStop, p l
 		}
 	}
 	if index < 0 {
+		r.mu.Unlock()
 		return loop.Chair{}, fmt.Errorf("unknown chair %s", addr)
 	}
 	r.blocked[stop.Chair.Provider] = true
 	original := r.members[index]
+	r.mu.Unlock()
 	if original.Chair.Provider != stop.Chair.Provider {
 		original.Chair.Address = addr
 		return original.Chair, nil
@@ -143,9 +147,15 @@ func (r *runSeatFallback) next(ctx context.Context, stop *loop.ProviderStop, p l
 	}
 	r.history[addr] = append(r.history[addr], ensemble.TriedAgent{Agent: r.agents[addr] + " (" + stop.Chair.Provider + ")", Reason: reason})
 	var tried []ensemble.TriedAgent
-	for len(r.later[addr]) > 0 {
+	for {
+		r.mu.Lock()
+		if len(r.later[addr]) == 0 {
+			r.mu.Unlock()
+			break
+		}
 		agent := r.later[addr][0]
 		r.later[addr] = r.later[addr][1:]
+		r.mu.Unlock()
 		m, err := seatCandidate(ctx, r.client, r.settings, r.spec, original, agent, r.policy, r.blocked, "this run", r.output)
 		provider := m.Chair.Provider
 		if provider == "" {
@@ -200,21 +210,23 @@ func (r *runSeatFallback) next(ctx context.Context, stop *loop.ProviderStop, p l
 			r.history[addr] = append(r.history[addr], refused)
 			continue
 		}
+		r.mu.Lock()
 		before := slices.Clone(r.members)
 		m.Chair.Address = addr
-		m.Chair.Timeout, m.Chair.Focus, m.Chair.Reply = original.Chair.Timeout, original.Chair.Focus, original.Chair.Reply
 		r.members[index] = m
+		members := slices.Clone(r.members)
+		r.mu.Unlock()
 		change := ensemble.SeatChange{Address: addr, BlockedAgent: r.agents[addr], BlockedProvider: stop.Chair.Provider, Reason: plain(stop.Text), SeatedAgent: agent, SeatedProvider: m.Chair.Provider, Tried: tried, Reply: m.Chair.Reply, Mid: &ensemble.MidRun{Step: p.Step, Round: p.Round, Turn: p.Turn, Request: p.Request, SeatFailed: stop.SeatFailed, MemoryLost: p.MemoryLost, Saved: p.Saved, Paths: p.Paths, PathsMore: p.PathsMore}}
 		changes := []ensemble.SeatChange{change}
-		ensemble.FindOverlaps(r.spec.Name, before, r.members, changes)
+		ensemble.FindOverlaps(r.spec.Name, before, members, changes)
 		change = changes[0]
 		stop.Detail = ensemble.SeatLines(changes, nil)[0]
 		r.agents[addr] = agent
 		r.changes = append(r.changes, change)
-		lost := ensemble.LostProviders(r.original, r.members)
+		lost := ensemble.LostProviders(r.original, members)
 		stop.Lines = ensemble.SeatLines(changes, lost)
 		if r.changed != nil {
-			r.changed(slices.Clone(r.members), slices.Clone(r.changes), lost)
+			r.changed(members, slices.Clone(r.changes), lost)
 		}
 		return m.Chair, nil
 	}

@@ -204,7 +204,12 @@ func TestAMidRunSeatFailureIsReportedWithACleanBootError(t *testing.T) {
 
 func TestAMidRunReplacementKeepsTheChairsConstraintsWithAResolvedProfile(t *testing.T) {
 	f := &fallbackCAO{}
-	_, args := fallbackFixture(t, f, false)
+	path, args := fallbackFixture(t, f, false)
+	data, _ := os.ReadFile(path)
+	writeFile(t, path, strings.Replace(string(data), "[sections.review.chairs.lead]\n", "[sections.review.chairs.lead]\ntier = 'small'\nfocus = 'inspect locks'\ntimeout = '1m'\n", 1))
+	user := loop.UserConfigPath(loop.Home())
+	data, _ = os.ReadFile(user)
+	writeFile(t, user, string(data)+"\n[tiers.pa]\nsmall = { model = 'small' }\n[tiers.pb]\nsmall = { model = 'small' }\n")
 	s, err := loop.LoadSettings(loop.Home(), args[3])
 	if err != nil {
 		t.Fatal(err)
@@ -220,12 +225,9 @@ func TestAMidRunReplacementKeepsTheChairsConstraintsWithAResolvedProfile(t *test
 		t.Fatal(err)
 	}
 	var chair loop.Chair
-	for i, m := range members {
+	for _, m := range members {
 		if m.Name == "lead" {
-			members[i].Chair.Tier = "small"
-			members[i].Chair.Focus = "inspect locks"
-			members[i].Chair.Timeout = time.Minute
-			chair = members[i].Chair
+			chair = m.Chair
 			chair.Address = m.Address(spec.Name)
 		}
 	}
@@ -379,5 +381,117 @@ func TestANativeChairKeepsTodaysBehaviorMidRun(t *testing.T) {
 		if launch.Provider == "codex" {
 			t.Fatal("native chair fell back to a non-native agent")
 		}
+	}
+}
+
+func testMidRunTier(t *testing.T, agents, want string) {
+	t.Helper()
+	path, args := fallbackFixture(t, &fallbackCAO{}, false)
+	data, _ := os.ReadFile(path)
+	writeFile(t, path, strings.Replace(string(data), "['a', 'b']", agents, 1))
+	user := loop.UserConfigPath(loop.Home())
+	data, _ = os.ReadFile(user)
+	writeFile(t, user, string(data)+"\n[tiers.pa]\nlarge = { model = 'large' }\n[tiers.pb]\nsmall = { model = 'small' }\nmedium = { model = 'medium' }\n")
+	s, err := loop.LoadSettings(loop.Home(), args[3])
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.Score.Score = loop.DefaultScore()
+	s.PreflightTimeout = 0
+	spec, _, err := ensemble.Find("thorough", loop.Home(), args[3], s.Defined)
+	if err != nil {
+		t.Fatal(err)
+	}
+	members, err := spec.Bind(s.Defined, s.Agents)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var chair loop.Chair
+	for _, m := range members {
+		if m.Name == "lead" {
+			chair = m.Chair
+			chair.Address = m.Address(spec.Name)
+		}
+	}
+	r := &runSeatFallback{}
+	policy := s.Policy
+	r.configure(cao.NewClient(args[5]), args[3], s, spec, members, nil, &policy, io.Discard)
+	next, err := r.hooks("podium").Next(context.Background(), &loop.ProviderStop{Chair: chair, Text: "limit"}, loop.FallbackPoint{Step: "review"})
+	if err != nil || next.Tier != want {
+		t.Fatalf("next=%+v err=%v want tier %q", next, err, want)
+	}
+}
+func TestAMidRunReplacementKeepsItsOwnAgentTierPin(t *testing.T) {
+	testMidRunTier(t, "['a', 'b@small']", "small")
+}
+func TestAMidRunReplacementIsNotGivenThePreviousAgentsTierPin(t *testing.T) {
+	testMidRunTier(t, "['a@large', 'b']", "")
+}
+
+func TestCurrentAndWatchedDoNotWaitForACandidatesPreflight(t *testing.T) {
+	entered, release := make(chan struct{}), make(chan struct{})
+	f := &fallbackCAO{beforeSeat: func(l cao.Launch) {
+		if l.Provider == "pb" {
+			close(entered)
+			<-release
+		}
+	}}
+	_, args := fallbackFixture(t, f, false)
+	s, err := loop.LoadSettings(loop.Home(), args[3])
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.Score.Score = loop.DefaultScore()
+	spec, _, err := ensemble.Find("thorough", loop.Home(), args[3], s.Defined)
+	if err != nil {
+		t.Fatal(err)
+	}
+	members, err := spec.Bind(s.Defined, s.Agents)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var chair loop.Chair
+	for _, m := range members {
+		if m.Name == "lead" {
+			chair = m.Chair
+			chair.Address = m.Address(spec.Name)
+		}
+	}
+	r := &runSeatFallback{}
+	policy := s.Policy
+	r.configure(cao.NewClient(args[5]), args[3], s, spec, members, nil, &policy, io.Discard)
+	hooks := r.hooks("podium")
+	done := make(chan loop.Chair, 1)
+	go func() {
+		next, _ := hooks.Next(context.Background(), &loop.ProviderStop{Chair: chair, Text: "limit"}, loop.FallbackPoint{Step: "review"})
+		done <- next
+	}()
+	released := false
+	defer func() {
+		if !released {
+			close(release)
+			<-done
+		}
+	}()
+	select {
+	case <-entered:
+	case <-time.After(5 * time.Second):
+		t.Fatal("preflight did not start")
+	}
+	observed := make(chan loop.Chair, 1)
+	go func() { c := hooks.Current(chair); hooks.Watched(chair.Address); observed <- c }()
+	select {
+	case c := <-observed:
+		if c.Provider != "pa" {
+			t.Fatalf("current=%+v", c)
+		}
+	case <-time.After(200 * time.Millisecond):
+		t.Fatal("state reads blocked during preflight")
+	}
+	close(release)
+	released = true
+	next := <-done
+	if next.Provider != "pb" || hooks.Current(chair).Provider != "pb" {
+		t.Fatalf("next=%+v current=%+v", next, hooks.Current(chair))
 	}
 }

@@ -924,7 +924,10 @@ the last eight non-empty pane lines containing letters or digits, excludes text 
 the brief, and requires the same message on two blocker polls to end a stuck turn early.
 A processing terminal never triggers this check. Ordinary timeouts, missing or refused replies,
 guard failures and cancellation keep their normal behavior. A failed terminal boot also tries
-the next agent after the usual seat retries; a boot timeout is not retried on that provider.
+the next agent after transient CAO errors receive the usual preflight retries or another boot
+error is retried once; a boot timeout is not retried on that provider. The rejected-credentials
+wording (`please run /login`, `please log out and sign in again`) and copilot_cli rate-limit
+and sign-in wording are unverified against a live provider, so km may not recognise them.
 
 The next agent must be available or a permitted `provider:profile[:model]` entry. km reuses a
 passed preflight, skips providers already blocked in the run, and keeps the replacement in the
@@ -937,16 +940,21 @@ Review, gate, classifier, called chairs and `writes = "reply"` steps replay thei
 their normal worktree guards. Only the stopped chairs replay when an unchanged review batch
 has successful replies. Editing produce steps snapshot before each turn. Before replay, km
 saves partial work in a preserved `km-snapshot-*` directory, reports that directory and changed
-paths, then restores HEAD, index and worktree to the snapshot. Ignored files are neither saved
-nor restored. A committing calls lead whose HEAD moved fails: replay would require rewriting
-history. A terminal that cannot be ended also prevents replay.
+paths, then restores HEAD, index and worktree to the snapshot. If no replacement is found, km
+removes the saved copy and leaves the worktree as it was. Restores before a replay are reported
+as `replayed`. Ignored files are neither saved nor restored. A committing calls lead whose
+HEAD moved fails: replay would require rewriting history. A terminal that cannot be ended also prevents replay.
 
 Every replacement starts with fresh memory. For `memory = "resume"`, progress and the record
 say that the earlier conversation is lost. A replacement calls lead gets the original brief
 and a preamble naming the continuing turn, request index, earlier turn files and accepted
 replies to read. The turn count continues. The earlier lead's unwritten reasoning and anything
 held only in memory are lost. A stopped called chair receives the same request brief and reply
-path, cleared before replay, with its usual per-request guard.
+path, cleared before replay, with its usual per-request guard. In a parallel batch, other
+requests keep running and queued requests on the cut-off chair wait for its replacement. The
+cut-off and waiting requests replay together under the same parallel limit and batch guard;
+if a multi-request batch guard finds a change, no requests replay. A single-request replay uses
+the single-request guard and can replay after restoring a change.
 
 Mid-run progress and `seats changed` identify the step, round, turn or request and both providers,
 for example:
@@ -1098,8 +1106,8 @@ in request order, and one failure does not lose other replies. With `parallel` a
 shows when a turn's requests start and each one's chair, outcome and duration, and the index's
 completion lines carry each duration. With two or more requests and `parallel` above 1, km cannot tell which chair changed the
 worktree, HEAD or run files: it restores the work, names all chairs and fails every request in the
-batch. Set `parallel = 1` for exact attribution. Replies are kept only after their batch passes, so
-km cannot detect one request overwriting or planting another reply in the same batch. Before listing
+batch. For provider stops and replay, see seat fallback above. Set `parallel = 1` for exact
+attribution. Replies are kept only after their batch passes, so km cannot detect one request overwriting or planting another reply in the same batch. Before listing
 successful replies or keeping them, km checks they are still regular files; a missing reply or one
 replaced by a directory or symlink is reported as failed, and other replies and later turns continue.
 
@@ -2973,7 +2981,7 @@ A worktree recovery adds a `restore` record naming the chair or group, up to ten
 paths with a remaining count, and whether the work was restored. Retried step records have
 `retry: 1`. Progress names the changes and announces the restoration and retry.
 `result.json` keeps a `restores` list with the step, round, chairs, paths and outcome
-(`retried`, `failed`, `request failed` or `restore failed`); foreground summaries and `km wait` show the restoration and retry.
+(`retried`, `replayed`, `failed`, `request failed` or `restore failed`); foreground summaries and `km wait` show the restoration and retry.
 A run-files restore carries `run_files: true`; a batch restore carries `unattributed: true`. A `restore failed` entry also names the directory holding the saved work in `saved`; it is printed as
 work NOT restored and is left out of the report's `restored` count.
 A signal adds an `interrupted` record naming the signal. A signalled test step after gate approval

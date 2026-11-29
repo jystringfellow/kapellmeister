@@ -55,6 +55,21 @@ func (e *Engine) snapshotTree(index []byte, exists bool) (string, error) {
 }
 
 func (e *Engine) takeSnapshot() (*workSnapshot, error) {
+	s, err := e.captureSnapshot()
+	if err != nil {
+		return nil, err
+	}
+	data, err := os.ReadFile(filepath.Join(s.Dir, "snapshot.json"))
+	if err != nil {
+		return nil, err
+	}
+	if err := os.WriteFile(filepath.Join(e.Config.Worktree, e.rel("snapshot.json")), data, 0600); err != nil {
+		return nil, err
+	}
+	return s, nil
+}
+
+func (e *Engine) captureSnapshot() (*workSnapshot, error) {
 	if e.keepSnapshot {
 		return nil, fmt.Errorf("previous restore could not be confirmed; saved work remains in %s", e.snapshotDir)
 	}
@@ -140,9 +155,6 @@ func (e *Engine) takeSnapshot() (*workSnapshot, error) {
 		return nil, err
 	}
 	if err := os.WriteFile(filepath.Join(s.Dir, "snapshot.json"), data, 0600); err != nil {
-		return nil, err
-	}
-	if err := os.WriteFile(filepath.Join(e.Config.Worktree, e.rel("snapshot.json")), data, 0600); err != nil {
 		return nil, err
 	}
 	return s, nil
@@ -357,7 +369,7 @@ func (e *Engine) savePartial(snapshot *workSnapshot) (string, []string, int, err
 	}
 	old := e.snapshotDir
 	e.snapshotDir = ""
-	saved, err := e.takeSnapshot()
+	saved, err := e.captureSnapshot()
 	dir := e.snapshotDir
 	e.snapshotDir = old
 	if err != nil {

@@ -643,3 +643,193 @@ func TestAGuardAfterFallbackNamesTheProviderThatActuallyReplayed(t *testing.T) {
 		t.Fatalf("err=%v", err)
 	}
 }
+
+func TestANonTransientSeatErrorIsRetriedOnceBeforeFallingBack(t *testing.T) {
+	e, _, s, next := fallbackEngine(t)
+	tries := 0
+	e.Fallback.Seat = func(_ context.Context, c Chair, _ string) (Seat, error) {
+		if c.Provider == "first" {
+			tries++
+			return Seat{}, errors.New("boot failure")
+		}
+		return Seat{TerminalID: "watched"}, nil
+	}
+	_, err := e.replayStep(context.Background(), s, false, false)
+	if err != nil || tries != 2 || *next != 1 {
+		t.Fatalf("err=%v tries=%d next=%d", err, tries, *next)
+	}
+}
+
+func TestASeatThatSucceedsOnItsRetryDoesNotFallBack(t *testing.T) {
+	e, _, s, next := fallbackEngine(t)
+	tries := 0
+	e.Fallback.Seat = func(_ context.Context, c Chair, _ string) (Seat, error) {
+		tries++
+		if tries == 1 {
+			return Seat{}, errors.New("boot failure")
+		}
+		return Seat{TerminalID: "watched"}, nil
+	}
+	_, err := e.seatForTurn(context.Background(), s)
+	if err != nil || tries != 2 || *next != 0 {
+		t.Fatalf("err=%v tries=%d next=%d", err, tries, *next)
+	}
+}
+
+func TestNoSavedCopyIsLeftWhenNoReplacementIsFound(t *testing.T) {
+	e, f, s, _ := fallbackEngine(t)
+	defer e.cleanupSnapshot()
+	var saved string
+	e.Fallback.Next = func(_ context.Context, _ *ProviderStop, p FallbackPoint) (Chair, error) {
+		saved = p.Saved
+		return Chair{}, errors.New("exhausted")
+	}
+	f.actions["implement"] = func(s Step) { f.write("partial-work", "work") }
+	_, err := e.replayStep(context.Background(), s, true, false)
+	if err == nil || saved == "" {
+		t.Fatalf("err=%v saved=%q", err, saved)
+	}
+	if _, err := os.Stat(saved); !os.IsNotExist(err) {
+		t.Fatalf("saved copy remains: %s (%v)", saved, err)
+	}
+	if _, err := os.Stat(filepath.Join(f.dir, "partial-work")); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestSavingPartialWorkLeavesTheRunSnapshotRecord(t *testing.T) {
+	e, f, s, _ := fallbackEngine(t)
+	defer e.cleanupSnapshot()
+	snapshot, err := e.takeSnapshot()
+	if err != nil {
+		t.Fatal(err)
+	}
+	old := e.Fallback.Next
+	e.Fallback.Next = func(ctx context.Context, stop *ProviderStop, p FallbackPoint) (Chair, error) {
+		data, err := os.ReadFile(filepath.Join(e.Config.Worktree, e.rel("snapshot.json")))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var record struct{ Directory, Tree string }
+		if err := json.Unmarshal(data, &record); err != nil {
+			t.Fatal(err)
+		}
+		if record.Tree != snapshot.Tree {
+			t.Errorf("snapshot tree changed: %s != %s", record.Tree, snapshot.Tree)
+		}
+		if record.Directory == p.Saved {
+			t.Errorf("run snapshot overwritten with %s", p.Saved)
+		}
+		defer os.RemoveAll(p.Saved)
+		return old(ctx, stop, p)
+	}
+	f.actions["implement"] = func(s Step) {
+		if s.Chair.Provider == "first" {
+			f.write("partial-work", "work")
+		} else {
+			f.write(s.ReplyPath, "done")
+		}
+	}
+	if _, err := e.replayStep(context.Background(), s, true, false); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestARestoreBeforeAFallbackReplayIsReportedAndLeavesTheGuardRetry(t *testing.T) {
+	e, f, s, _ := fallbackEngine(t)
+	defer e.cleanupSnapshot()
+	var progress bytes.Buffer
+	e.Progress = &progress
+	s.Name = "review"
+	f.actions["review"] = func(s Step) {
+		if s.Chair.Provider == "first" {
+			f.write("damage", "partial")
+		} else if s.Retry == 0 {
+			f.write("stray", "change")
+		}
+		if s.Chair.Provider == "second" {
+			f.write(s.ReplyPath, "APPROVE")
+		}
+	}
+	_, err := e.readOnlySteps(context.Background(), []Step{s})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(e.restores) != 2 || e.restores[0].Outcome != "replayed" || e.restores[1].Outcome != "retried" {
+		t.Fatalf("restores=%+v", e.restores)
+	}
+	if !strings.Contains(strings.Join(e.restores[0].Chairs, ","), "first:a") || !strings.Contains(strings.Join(e.restores[0].Paths, ","), "damage") || !strings.Contains(progress.String(), "first:a") || !strings.Contains(progress.String(), "damage") {
+		t.Fatalf("restore=%+v progress=%s", e.restores[0], progress.String())
+	}
+	records := restoreRecords(t, e.Records.(*bytes.Buffer))
+	if len(records) != 2 || !records[0].TreeChanged || !records[0].Restored || !strings.Contains(records[0].Detail, "first:a") {
+		t.Fatalf("records=%+v", records)
+	}
+
+}
+
+func TestARestoreFailureWithNothingSavedNamesNoSavedDirectory(t *testing.T) {
+	e, _, s, _ := fallbackEngine(t)
+	defer e.cleanupSnapshot()
+	old := e.Fallback.Next
+	e.Fallback.Next = func(ctx context.Context, stop *ProviderStop, p FallbackPoint) (Chair, error) {
+		ref, err := e.gitOutput("symbolic-ref", "-q", "HEAD")
+		if err != nil {
+			ref = "HEAD"
+		}
+		ref = strings.TrimSpace(ref)
+		path, err := e.gitOutput("rev-parse", "--git-path", ref+".lock")
+		if err != nil {
+			t.Fatal(err)
+		}
+		path = strings.TrimSpace(path)
+		if !filepath.IsAbs(path) {
+			path = filepath.Join(e.Config.Worktree, path)
+		}
+		if err := os.WriteFile(path, []byte("lock"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { os.Remove(path) })
+		return old(ctx, stop, p)
+	}
+	_, err := e.replayStep(context.Background(), s, true, false)
+	if err == nil || strings.Contains(err.Error(), "partial work saved") {
+		t.Fatalf("err=%v", err)
+	}
+}
+
+func TestAMixedReadOnlyBatchDoesNotBlameAReplacementThatHasNotPlayed(t *testing.T) {
+	e, f, s, _ := fallbackEngine(t)
+	defer e.cleanupSnapshot()
+	s.Name = "review"
+	good := s
+	good.Chair = Chair{Address: "other@test", Provider: "good", Profile: "c"}
+	good.ReplyPath = e.rel("good.md")
+	e.Fallback.Watched = func(addr string) ([]string, bool) { return []string{"second"}, addr == s.Chair.Address }
+	f.actions["review"] = func(step Step) {
+		if step.Chair.Provider == "first" {
+			f.write("damage", "x")
+		} else {
+			f.write(step.ReplyPath, "APPROVE")
+		}
+	}
+	_, _ = e.readOnlySteps(context.Background(), []Step{s, good})
+	if len(e.restores) == 0 || !strings.Contains(strings.Join(e.restores[0].Chairs, ","), "first:a") || strings.Contains(strings.Join(e.restores[0].Chairs, ","), "second:b") || !strings.Contains(strings.Join(e.restores[0].Chairs, ","), "good:c") {
+		t.Fatalf("restores=%+v", e.restores)
+	}
+}
+func TestAHeadMoveByAReplayedChairNamesTheReplacement(t *testing.T) {
+	e, f, s, _ := fallbackEngine(t)
+	defer e.cleanupSnapshot()
+	s.Name = "review"
+	f.actions["review"] = func(step Step) {
+		if step.Chair.Provider == "second" {
+			commitFile(t, e, "damage")
+		}
+	}
+	f.errFor = func(Step) error { return errors.New("cut") }
+	_, err := e.readOnlySteps(context.Background(), []Step{s})
+	if err == nil || !strings.Contains(err.Error(), "second:b") || !strings.Contains(err.Error(), "HEAD moved") {
+		t.Fatalf("err=%v", err)
+	}
+}
