@@ -20,6 +20,7 @@ type scoreStepFile struct {
 	Commits     *bool             `toml:"commits"`
 	Calls       *[]string         `toml:"calls"`
 	Turns       *int              `toml:"turns"`
+	Parallel    *int              `toml:"parallel"`
 	Requests    *int              `toml:"requests"`
 	Chairs      *string           `toml:"chairs"`
 	Name        string            `toml:"name"`
@@ -93,7 +94,7 @@ func decodeScoreWithPartText(text, path, name string, ownPartText bool) (Score, 
 			if name, ok := step["name"].(string); ok {
 				subject = "step " + name
 			}
-			if err := scoreKeys(path, subject, step, "name", "kind", "part", "reads", "writes", "chairs", "background", "approve_when", "escalate", "next", "calls", "turns", "requests", "commits"); err != nil {
+			if err := scoreKeys(path, subject, step, "name", "kind", "part", "reads", "writes", "chairs", "background", "approve_when", "escalate", "next", "calls", "turns", "requests", "parallel", "commits"); err != nil {
 				return Score{}, err
 			}
 		}
@@ -162,6 +163,9 @@ func decodeScoreWithPartText(text, path, name string, ownPartText bool) (Score, 
 			}
 		}
 		if step.Calls == nil {
+			if step.Parallel != nil {
+				return Score{}, scoreError(path, subject, "parallel requires calls")
+			}
 			if step.Turns != nil || step.Requests != nil {
 				return Score{}, scoreError(path, subject, "turns and requests require calls")
 			}
@@ -171,6 +175,9 @@ func decodeScoreWithPartText(text, path, name string, ownPartText bool) (Score, 
 			}
 			if step.Turns == nil || *step.Turns < 2 {
 				return Score{}, scoreError(path, subject, "calls requires turns of at least 2: the last turn plays no requests")
+			}
+			if step.Parallel != nil && *step.Parallel < 1 {
+				return Score{}, scoreError(path, subject, "parallel must be at least 1")
 			}
 			if step.Requests != nil && *step.Requests < 1 {
 				return Score{}, scoreError(path, subject, "requests must be at least 1")
@@ -204,6 +211,7 @@ func decodeScoreWithPartText(text, path, name string, ownPartText bool) (Score, 
 			spec.Calls = *step.Calls
 			spec.Turns = valueOrZero(step.Turns)
 			spec.Requests = valueOrZero(step.Requests)
+			spec.Parallel = valueOrZero(step.Parallel)
 		}
 		for _, exit := range sortedKeys(step.Next) {
 			spec.Exits = append(spec.Exits, Exit{exit, step.Next[exit]})

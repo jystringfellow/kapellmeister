@@ -241,7 +241,7 @@ func TestLeadStepRefusesAnUnseatedCalledPartBeforePlaying(t *testing.T) {
 }
 
 func TestLeadContractNamesRequestsLimitsAndSequentialWork(t *testing.T) {
-	spec := ScoreStep{Calls: []string{"critic"}, Turns: 3}
+	spec := ScoreStep{Parallel: 1, Calls: []string{"critic"}, Turns: 3}
 	contract := callsContract(spec, map[string]int{"critic": 2}, 1, false)
 	for _, want := range []string{"critic", "2", "3", "one at a time", "km-requests", `"part"`, `"brief"`, "other form", "never edit"} {
 		if !strings.Contains(contract, want) {
@@ -747,7 +747,7 @@ func TestCalledRequestsRestoreOnlyTheOffenderAndContinue(t *testing.T) {
 	var records bytes.Buffer
 	e.Records = &records
 	e.Score.Parts = append(e.Score.Parts, Part{Name: "critic", Memory: MemoryFresh})
-	e.Score.Steps = []ScoreStep{{Name: "draft", Kind: KindProduce, Part: "drafter", Calls: []string{"critic"}, Turns: 2, Requests: 2, Exits: []Exit{{Name: "done", To: Approved}}}}
+	e.Score.Steps = []ScoreStep{{Name: "draft", Kind: KindProduce, Part: "drafter", Parallel: 1, Calls: []string{"critic"}, Turns: 2, Requests: 2, Exits: []Exit{{Name: "done", To: Approved}}}}
 	e.Config.Chairs.Parts["critic"] = []Chair{{Provider: "p", Profile: "one", Address: "s.one@e"}, {Provider: "p", Profile: "two", Address: "s.two@e"}}
 	f.actions["draft"] = func(s Step) {
 		if s.Request > 0 {
@@ -906,7 +906,7 @@ func TestMissingLeadReplyNudgeNamesRequestsShape(t *testing.T) {
 func TestRequestsPlayInOrderOneAtATime(t *testing.T) {
 	e, f := otherScoreEngine(t)
 	e.Score.Parts = append(e.Score.Parts, Part{Name: "critic", Memory: MemoryFresh})
-	e.Score.Steps = []ScoreStep{{Name: "draft", Kind: KindProduce, Part: "drafter", Calls: []string{"critic"}, Turns: 2, Requests: 2, Exits: []Exit{{Name: "done", To: Approved}}}}
+	e.Score.Steps = []ScoreStep{{Name: "draft", Kind: KindProduce, Part: "drafter", Parallel: 1, Calls: []string{"critic"}, Turns: 2, Requests: 2, Exits: []Exit{{Name: "done", To: Approved}}}}
 	e.Config.Chairs.Parts["critic"] = []Chair{scoreChair("critic")}
 	var active, maxActive atomic.Int32
 	var order []int
@@ -1310,5 +1310,203 @@ func TestCommittingImplementerKeepsUncommittedInstructionQuotedInLessons(t *test
 	prompt := e.brief(ScoreStep{Name: "implement", Part: "implementer", Brief: "implement", Commits: true}, handoff{}, "reply", Chair{})
 	if !strings.Contains(prompt, "<lessons>") || strings.Count(prompt, "Leave every change uncommitted in the worktree.") != 1 {
 		t.Fatalf("prompt: %s", prompt)
+	}
+}
+
+func TestCallsStartRequestsOnFreeChairsTogether(t *testing.T) {
+	e, f := otherScoreEngine(t)
+	e.Score.Parts = append(e.Score.Parts, Part{Name: "critic", Memory: MemoryFresh})
+	e.Score.Steps = []ScoreStep{{Name: "draft", Kind: KindProduce, Part: "drafter", Calls: []string{"critic"}, Turns: 2, Requests: 2, Exits: []Exit{{Name: "done", To: Approved}}}}
+	e.Config.Chairs.Parts["critic"] = []Chair{{Provider: "p", Profile: "x", Address: "one"}, {Provider: "p", Profile: "x", Address: "two"}}
+	started := make(chan int, 2)
+	release := make(chan struct{})
+	f.contextActions = map[string]func(context.Context, Step) error{"draft": func(ctx context.Context, s Step) error {
+		if s.Request > 0 {
+			started <- s.Request
+			select {
+			case <-release:
+			case <-ctx.Done():
+				return ctx.Err()
+			}
+			f.write(s.ReplyPath, "reply")
+			return nil
+		}
+		if s.Turn == 1 {
+			f.write(s.ReplyPath, "```km-requests\n[{\"part\":\"critic\",\"brief\":\"one\"},{\"part\":\"critic\",\"brief\":\"two\"}]\n```")
+		} else {
+			f.write(s.ReplyPath, "```km-requests\n[]\n```")
+		}
+		return nil
+	}}
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	done := make(chan error, 1)
+	go func() { _, err := e.Run(ctx); done <- err }()
+	for range 2 {
+		select {
+		case <-started:
+		case <-time.After(time.Second):
+			close(release)
+			<-done
+			t.Fatal("requests did not start together")
+		}
+	}
+	close(release)
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestCallsQueueBusyChairsAndStartLaterFreeChairs(t *testing.T) {
+	e, f := otherScoreEngine(t)
+	e.Score.Parts = append(e.Score.Parts, Part{Name: "critic", Memory: MemoryFresh})
+	e.Score.Steps = []ScoreStep{{Name: "draft", Kind: KindProduce, Part: "drafter", Calls: []string{"critic"}, Turns: 2, Requests: 4, Parallel: 2, Exits: []Exit{{Name: "done", To: Approved}}}}
+	e.Config.Chairs.Parts["critic"] = []Chair{{Provider: "p", Profile: "x", Address: "one"}, {Provider: "p", Profile: "x", Address: "two"}}
+	started := make(chan int, 4)
+	release := make(chan struct{})
+	f.contextActions = map[string]func(context.Context, Step) error{"draft": func(ctx context.Context, s Step) error {
+		if s.Request > 0 {
+			started <- s.Request
+			if s.Request == 1 {
+				select {
+				case <-release:
+				case <-ctx.Done():
+					return ctx.Err()
+				}
+			}
+			f.write(s.ReplyPath, "reply")
+			return nil
+		}
+		if s.Turn == 1 {
+			f.write(s.ReplyPath, "```km-requests\n[{\"part\":\"critic\",\"brief\":\"1\"},{\"part\":\"critic\",\"brief\":\"2\"},{\"part\":\"critic\",\"brief\":\"3\"},{\"part\":\"critic\",\"brief\":\"4\"}]\n```")
+		} else {
+			f.write(s.ReplyPath, "```km-requests\n[]\n```")
+		}
+		return nil
+	}}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	done := make(chan error, 1)
+	go func() { _, err := e.Run(ctx); done <- err }()
+	seen := map[int]bool{}
+	for len(seen) < 3 {
+		select {
+		case n := <-started:
+			seen[n] = true
+		case <-time.After(time.Second):
+			close(release)
+			<-done
+			t.Fatal("free chair did not start")
+		}
+	}
+	if !seen[1] || !seen[2] || !seen[4] || seen[3] {
+		close(release)
+		<-done
+		t.Fatalf("started %v", seen)
+	}
+	close(release)
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestCallsCancellationWaitsForRunningRequestsAndLeavesQueuedRequestsUnstarted(t *testing.T) {
+	e, f := otherScoreEngine(t)
+	e.Score.Parts = append(e.Score.Parts, Part{Name: "critic", Memory: MemoryFresh})
+	e.Score.Steps = []ScoreStep{{Name: "draft", Kind: KindProduce, Part: "drafter", Calls: []string{"critic"}, Turns: 2, Requests: 2, Parallel: 2, Exits: []Exit{{Name: "done", To: Approved}}}}
+	e.Config.Chairs.Parts["critic"] = []Chair{{Provider: "p", Profile: "x", Address: "one"}}
+	started := make(chan int, 2)
+	release := make(chan struct{})
+	f.contextActions = map[string]func(context.Context, Step) error{"draft": func(ctx context.Context, s Step) error {
+		if s.Request > 0 {
+			started <- s.Request
+			<-release
+			return ctx.Err()
+		}
+		f.write(s.ReplyPath, "```km-requests\n[{\"part\":\"critic\",\"brief\":\"1\"},{\"part\":\"critic\",\"brief\":\"2\"}]\n```")
+		return nil
+	}}
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() { e.Run(ctx); close(done) }()
+	select {
+	case n := <-started:
+		if n != 1 {
+			t.Errorf("first request = %d", n)
+		}
+	case <-time.After(3 * time.Second):
+		cancel()
+		close(release)
+		<-done
+		t.Fatal("request did not start")
+	}
+	cancel()
+	select {
+	case <-done:
+		t.Error("returned before running request ended")
+	default:
+	}
+	close(release)
+	select {
+	case <-done:
+	case <-time.After(3 * time.Second):
+		t.Fatal("run did not finish")
+	}
+	select {
+	case n := <-started:
+		t.Errorf("queued request %d started", n)
+	default:
+	}
+	index, err := os.ReadFile(filepath.Join(e.Config.Worktree, e.rel("draft-1.index.md")))
+	if err != nil || !strings.Contains(string(index), "request=2 part=critic chair=one failed=not started:") {
+		t.Fatalf("index %s: %v", index, err)
+	}
+}
+
+func TestCallsReportRepliesInRequestOrderWhenTheyFinishInReverse(t *testing.T) {
+	e, f := otherScoreEngine(t)
+	e.Score.Parts = append(e.Score.Parts, Part{Name: "critic", Memory: MemoryFresh})
+	e.Score.Steps = []ScoreStep{{Name: "draft", Kind: KindProduce, Part: "drafter", Calls: []string{"critic"}, Turns: 2, Requests: 2, Parallel: 2, Exits: []Exit{{Name: "done", To: Approved}}}}
+	e.Config.Chairs.Parts["critic"] = []Chair{{Provider: "p", Profile: "x", Address: "one"}, {Provider: "p", Profile: "x", Address: "two"}}
+	second := make(chan struct{})
+	var resumed string
+	f.contextActions = map[string]func(context.Context, Step) error{"draft": func(ctx context.Context, s Step) error {
+		if s.Request > 0 {
+			if s.Request == 1 {
+				select {
+				case <-second:
+				case <-ctx.Done():
+					return ctx.Err()
+				}
+			}
+			f.write(s.ReplyPath, "reply")
+			if s.Request == 2 {
+				close(second)
+			}
+			return nil
+		}
+		if s.Turn == 1 {
+			f.write(s.ReplyPath, "```km-requests\n[{\"part\":\"critic\",\"brief\":\"1\"},{\"part\":\"critic\",\"brief\":\"2\"}]\n```")
+		} else {
+			resumed = s.Prompt
+			f.write(s.ReplyPath, "```km-requests\n[]\n```")
+		}
+		return nil
+	}}
+	result := run(t, e)
+	if result.Outcome != Approved {
+		t.Fatalf("result %+v", result)
+	}
+	first, last := strings.Index(resumed, "critic one reply:"), strings.Index(resumed, "critic two reply:")
+	if first < 0 || last < first {
+		t.Fatalf("prompt %s", resumed)
+	}
+	index, err := os.ReadFile(filepath.Join(result.RunDir, "draft-1.index.md"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	lines := strings.Split(strings.TrimSpace(string(index)), "\n")
+	if len(lines) != 4 || !strings.Contains(lines[2], "request=1 ") || !strings.Contains(lines[3], "request=2 ") || !strings.Contains(lines[2], "duration=") || !strings.Contains(lines[3], "duration=") {
+		t.Fatalf("index %s", index)
 	}
 }
