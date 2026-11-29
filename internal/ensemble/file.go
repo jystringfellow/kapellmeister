@@ -624,10 +624,7 @@ func (s Spec) Seat(agents loop.Agents, section, chair, entry string) (Member, er
 					if c.Reply == loop.ReplyMessage && resolved.Provider != "claude_code" {
 						return Member{}, fmt.Errorf("%s: %s: reply = %q is allowed only on claude_code; other providers are refused until proven live", s.Path, m.Address(s.Name), c.Reply)
 					}
-					if c.NativeAgent != "" {
-						if resolved.Provider != "claude_code" {
-							return Member{}, fmt.Errorf("%s cannot play native agent %s (only claude_code can)", entry, c.NativeAgent)
-						}
+					if c.NativeAgent != "" && resolved.Provider == "claude_code" {
 						resolved.Agent = agents.NameOf(resolved)
 						resolved.NativeAgent = c.NativeAgent
 						resolved.NativeBase = resolved.Profile
@@ -649,4 +646,45 @@ func (s Spec) Seat(agents loop.Agents, section, chair, entry string) (Member, er
 		}
 	}
 	return Member{}, fmt.Errorf("%s: unknown chair %s.%s", s.Path, section, chair)
+}
+
+func HasNonNative(entries []string, agents loop.Agents) bool {
+	for _, entry := range entries {
+		if c, err := agents.ResolveChair(entry); err == nil && c.Provider != "claude_code" {
+			return true
+		}
+	}
+	return false
+}
+
+func (s Spec) NativeWarnings(agents loop.Agents) []string {
+	var warnings []string
+	for _, sec := range s.Sections {
+		for _, c := range sec.Chairs {
+			if c.NativeAgent == "" || c.Reply == loop.ReplyMessage {
+				continue
+			}
+			found := false
+			var later []string
+			for _, entry := range c.Agents {
+				resolved, err := agents.ResolveChair(entry)
+				if err != nil {
+					continue
+				}
+				if !found {
+					if resolved.Provider == "claude_code" {
+						found = true
+					}
+					continue
+				}
+				if resolved.Provider != "claude_code" {
+					later = append(later, entry)
+				}
+			}
+			if len(later) > 0 {
+				warnings = append(warnings, fmt.Sprintf("WARNING: %s.%s@%s plays native agent %s; if it falls back to %s, the native definition no longer applies to that seat: its tools, model and hooks tied to the agent name are dropped and it plays from the part text", sec.Name, c.Name, s.Name, c.NativeAgent, strings.Join(later, " or ")))
+			}
+		}
+	}
+	return warnings
 }

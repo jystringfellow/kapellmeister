@@ -1510,3 +1510,91 @@ func TestCallsReportRepliesInRequestOrderWhenTheyFinishInReverse(t *testing.T) {
 		t.Fatalf("index %s", index)
 	}
 }
+
+func TestAReplacedCalledChairReceivesItsBorrowedPart(t *testing.T) {
+	e, f := otherScoreEngine(t)
+	path := ".claude/agents/critic.md"
+	native := Chair{Provider: "claude_code", Profile: "native", Address: "s.critic@e", NativeAgent: "critic", Manifest: &NativeManifest{Entries: []NativeManifestEntry{{Path: []byte(path), SHA256: "hash"}}}}
+	e.Score.Parts = append(e.Score.Parts, Part{Name: "critic", Memory: MemoryFresh, From: path, FromSHA256: "hash", Prompt: map[string]string{"": "borrowed body"}})
+	e.Score.Steps = []ScoreStep{{Name: "draft", Kind: KindProduce, Part: "drafter", Calls: []string{"critic"}, Turns: 2, Requests: 1, Exits: []Exit{{Name: "done", To: Approved}}}}
+	e.Config.Chairs.Parts["critic"] = []Chair{native}
+	e.Fallback = &SeatFallback{Current: func(c Chair) Chair {
+		if c.Address == native.Address {
+			c.NativeAgent = ""
+			c.Manifest = nil
+			c.Provider = "codex"
+		}
+		return c
+	}}
+	f.actions["draft"] = func(s Step) {
+		if s.Request > 0 {
+			f.write(s.ReplyPath, "critique")
+		} else if s.Turn == 1 {
+			f.write(s.ReplyPath, "```km-requests\n[{\"part\":\"critic\",\"brief\":\"inspect\"}]\n```")
+		} else {
+			f.write(s.ReplyPath, "```km-requests\n[]\n```")
+		}
+	}
+	result, err := e.Run(context.Background())
+	if err != nil || result.Outcome != Approved {
+		t.Fatalf("result=%+v err=%v", result, err)
+	}
+	found := false
+	for _, step := range f.steps {
+		if step.Request > 0 {
+			found = true
+			if step.Chair.Provider != "codex" || !strings.Contains(step.Prompt, "borrowed body") || !strings.Contains(step.Prompt, borrowedEndLine(path)) {
+				t.Fatalf("step=%+v", step)
+			}
+		}
+	}
+	if !found {
+		t.Fatal("no request")
+	}
+}
+
+func TestAReplacedCallsLeadKeepsThePreambleAndBorrowedPartBeforeTheContract(t *testing.T) {
+	e, f := otherScoreEngine(t)
+	path := ".claude/agents/demo.md"
+	native := Chair{Provider: "claude_code", Profile: "native", Address: "s.lead@e", NativeAgent: "demo", Manifest: &NativeManifest{Entries: []NativeManifestEntry{{Path: []byte(path), SHA256: "hash"}}}}
+	e.Score.Parts[0].From = path
+	e.Score.Parts[0].FromSHA256 = "hash"
+	e.Score.Parts[0].Prompt["draft"] = "borrowed body"
+	e.Score.Parts = append(e.Score.Parts, Part{Name: "critic", Memory: MemoryFresh})
+	e.Score.Steps = []ScoreStep{{Name: "draft", Kind: KindProduce, Part: "drafter", Calls: []string{"critic"}, Turns: 2, Requests: 1, Exits: []Exit{{Name: "done", To: Approved}}}}
+	e.Config.Chairs.Parts["drafter"] = []Chair{native}
+	e.Config.Chairs.Parts["critic"] = []Chair{{Provider: "p", Profile: "critic"}}
+	current := native
+	e.Fallback = &SeatFallback{On: true, Watched: func(addr string) ([]string, bool) { return []string{"codex"}, addr == native.Address }, Current: func(c Chair) Chair {
+		if c.Address == native.Address {
+			return current
+		}
+		return c
+	}, Seat: func(_ context.Context, c Chair, _ string) (Seat, error) {
+		if c.NativeAgent != "" {
+			return Seat{}, fmt.Errorf("boot failed")
+		}
+		return Seat{TerminalID: "seat"}, nil
+	}, Next: func(_ context.Context, _ *ProviderStop, _ FallbackPoint) (Chair, error) {
+		current = ordinaryChair(native)
+		current.Provider = "codex"
+		return current, nil
+	}}
+	f.actions["draft"] = func(s Step) { f.write(s.ReplyPath, "```km-requests\n[]\n```") }
+	result, err := e.Run(context.Background())
+	if err != nil || result.Outcome != Approved {
+		t.Fatalf("result=%+v err=%v", result, err)
+	}
+	for _, step := range f.steps {
+		if step.Name == "draft" {
+			p := step.Prompt
+			b := strings.Index(p, "borrowed body")
+			i := strings.Index(p, "Request index:")
+			if !strings.HasPrefix(p, "You replace the lead") || b < 0 || i < b || !strings.Contains(p, "km-requests") {
+				t.Fatalf("prompt=%s", p)
+			}
+			return
+		}
+	}
+	t.Fatal("no draft")
+}

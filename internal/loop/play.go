@@ -129,7 +129,7 @@ func (e *Engine) walkScore(ctx context.Context, res Result, verify VerifyResult,
 			if len(chairs) > 0 {
 				chair = chairs[0]
 			}
-			step := Step{Name: spec.Name, Round: round, Chair: chair, ReplyPath: path, Prompt: e.brief(spec, hand, path, chair)}
+			step := Step{Name: spec.Name, Round: round, Chair: chair, ReplyPath: path, Prompt: e.brief(spec, hand, path, chair), replacementPrompt: e.replacementBrief(spec, hand, path, chair)}
 			switch spec.Kind {
 			case KindProduce:
 				var err error
@@ -255,7 +255,7 @@ func (e *Engine) walkScore(ctx context.Context, res Result, verify VerifyResult,
 			if chairs := cfg.Chairs.Of(background.Part); len(chairs) > 0 {
 				path := e.stepReply(background.Name, round)
 				played[background.Name] = stepReply{files: []string{path}}
-				step := Step{Name: background.Name, Round: round, Chair: chairs[0], ReplyPath: path, Prompt: e.brief(background, handoffFor(background), path, chairs[0])}
+				step := Step{Name: background.Name, Round: round, Chair: chairs[0], ReplyPath: path, Prompt: e.brief(background, handoffFor(background), path, chairs[0]), replacementPrompt: e.replacementBrief(background, handoffFor(background), path, chairs[0])}
 				backgroundDone, cancelBackground = e.backgroundStep(ctx, step)
 			}
 		}

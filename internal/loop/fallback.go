@@ -45,7 +45,7 @@ type SeatFallback struct {
 
 func stopped(err error) *ProviderStop { var stop *ProviderStop; errors.As(err, &stop); return stop }
 func (e *Engine) watched(c Chair) ([]string, bool) {
-	if e.Fallback == nil || e.Fallback.Watched == nil || c.NativeAgent != "" {
+	if e.Fallback == nil || e.Fallback.Watched == nil {
 		return nil, false
 	}
 	return e.Fallback.Watched(c.Address)
@@ -80,7 +80,7 @@ func (e *Engine) seatForTurn(ctx context.Context, s Step) (Seat, error) {
 			}
 			seat.TerminalID = ""
 		}
-		if ctx.Err() != nil || errors.Is(err, context.DeadlineExceeded) {
+		if ctx.Err() != nil || errors.Is(err, context.DeadlineExceeded) || errors.Is(err, ErrNativeDefinition) {
 			return seat, err
 		}
 		if !transientSeatFailure(err, e.Fallback.Session) {
@@ -132,9 +132,14 @@ func (e *Engine) replaceStopped(ctx context.Context, s *Step, err error, p Fallb
 		return nextErr
 	}
 	for _, line := range stop.Lines {
-		e.progress("  seat    %s", line)
+		if strings.HasPrefix(line, "WARNING:") {
+			e.progress("%s", line)
+		} else {
+			e.progress("  seat    %s", line)
+		}
 	}
 	s.Chair = chair
+	s.useReplacementPrompt()
 	s.Assignment = Assignment{}
 	s.ReuseTerminal = ""
 	s.fallbackMemory = p.MemoryLost

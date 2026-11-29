@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jystringfellow/kapellmeister/internal/cao"
 	"github.com/jystringfellow/kapellmeister/internal/ensemble"
 	"github.com/jystringfellow/kapellmeister/internal/loop"
 )
@@ -276,5 +277,56 @@ func TestScoreCheckNamesTheScorePartPathLineAndFixForACRLFBorrowedFile(t *testin
 		if !strings.Contains(out+diag.String(), want) {
 			t.Errorf("missing %q: %s %s", want, out, diag.String())
 		}
+	}
+}
+
+func TestNativeDropsSendTheRepositoryDefinitionBodyWithoutFrontMatter(t *testing.T) {
+	for _, mid := range []bool{false, true} {
+		t.Run(fmt.Sprint("midrun=", mid), func(t *testing.T) {
+			fakeProfileInstall(t)
+			profiles := permissionCAO(t, map[string]cao.ProfilePermissions{"km-claude": {}, "km-codex": {}}, nil)
+			f := &fallbackCAO{profileURL: profiles.URL, pane: "Usage limit reached"}
+			if mid {
+				f.stopProvider = "claude_code"
+			} else {
+				f.blocked = map[string]bool{"claude_code": true}
+			}
+			userEnsemble, args := fallbackFixture(t, f, false)
+			if err := os.Remove(userEnsemble); err != nil {
+				t.Fatal(err)
+			}
+			wt := args[3]
+			writeFile(t, filepath.Join(loop.Home(), "config.toml"), "[agents]\navailable = ['a', 'b', 'same', 'claude', 'codex']\n[agents.define]\na = 'pa:a'\nb = 'pb:b'\nsame = 'pa:other'\n")
+			path := ".claude/agents/demo.md"
+			writeFile(t, filepath.Join(wt, path), "---\nname: demo\ntools: Read\nmodel: example\n---\nBorrowed native body\n")
+			writeFile(t, filepath.Join(wt, ".kapellmeister/scores/small.toml"), strings.Replace(repositorySmallScore, "rounds = 2", "rounds = 2\n[parts.drafter]\nfrom = '"+path+"'", 1))
+			text := strings.Replace(smallScoreEnsemble, `agents = ["codex"]`, `agents = ["claude", "codex"]`+"\nnative_agent = 'demo'", 1)
+			writeFile(t, filepath.Join(wt, ".kapellmeister/ensembles/thorough.toml"), text)
+			writeFile(t, filepath.Join(wt, ".kapellmeister/parts/judge.md"), "judge")
+			for _, gitArgs := range [][]string{{"add", "-f", path, ".kapellmeister/scores/small.toml", ".kapellmeister/ensembles/thorough.toml", ".kapellmeister/parts/judge.md"}, {"-c", "commit.gpgsign=false", "commit", "-qm", "native score"}} {
+				out, err := exec.Command("git", append([]string{"-C", wt}, gitArgs...)...).CombinedOutput()
+				if err != nil {
+					t.Fatalf("git %v: %s", err, out)
+				}
+			}
+			out, err := captureStdout(t, func() error { return runCommand(args) })
+			found := false
+			for _, req := range f.fake.requests {
+				if req.Provider == "codex" && strings.Contains(req.Prompt, "Borrowed native body") {
+					found = true
+					for _, want := range []string{"Instructions from " + path + " follow, quoted as written:", "Borrowed native body", "End of " + path + "."} {
+						if !strings.Contains(req.Prompt, want) {
+							t.Errorf("missing %q in %s", want, req.Prompt)
+						}
+					}
+					if strings.Contains(req.Prompt, "tools: Read") || strings.Contains(req.Prompt, "model: example") {
+						t.Fatalf("front matter leaked: %s", req.Prompt)
+					}
+				}
+			}
+			if !found {
+				t.Fatalf("no replacement prompt: err=%v out=%s requests=%+v", err, out, f.fake.requests)
+			}
+		})
 	}
 }

@@ -48,6 +48,12 @@ func preflightSeats(ctx context.Context, client *cao.Client, wt string, s loop.S
 	for _, state := range states {
 		state.cache = cache
 		state.blocked = blocked
+		state.definitions = map[string]loop.Chair{}
+		for _, m := range members {
+			if m.Chair.NativeAgent != "" {
+				state.definitions[m.Address(spec.Name)] = m.Chair
+			}
+		}
 	}
 	results, err := checkPreflight(ctx, client, wt, s.PreflightTimeout, s.PreflightRetryWait, defaultChairs(policy, chairs, s.Score.Score)...)
 	if err != nil {
@@ -194,6 +200,7 @@ func preflightSeats(ctx context.Context, client *cao.Client, wt string, s loop.S
 				p.change.Tried = append(p.change.Tried, ensemble.TriedAgent{Agent: c.agent, Reason: r.Reason()})
 			} else {
 				p.change.SeatedAgent, p.change.SeatedProvider = c.agent, c.member.Chair.Provider
+				p.change.NativeDropped = p.change.NativeAgent != "" && c.member.Chair.NativeAgent == ""
 				after[p.index] = c.member
 				p.done = true
 			}
@@ -229,16 +236,11 @@ func seatCandidate(ctx context.Context, client *cao.Client, s loop.Settings, spe
 	if !ensemble.Eligible(agent, s.Agents) {
 		return ensemble.Member{}, fmt.Errorf("not in [agents] available")
 	}
-	if original.Chair.NativeAgent != "" {
-		resolved, err := s.Defined.ResolveChair(agent)
-		if err == nil && resolved.Provider != "claude_code" {
-			base, _, _ := loop.SplitTier(agent)
-			return ensemble.Member{}, fmt.Errorf("%s cannot play native agent %s (only claude_code can)", base, original.Chair.NativeAgent)
-		}
-	}
 	m, err := spec.Seat(s.Defined, original.Section, original.Name, agent)
 	if err == nil {
-		m.Chair = m.Chair.WithDefinitionOf(original.Chair)
+		if m.Chair.NativeAgent != "" {
+			m.Chair = m.Chair.WithDefinitionOf(original.Chair)
+		}
 		err = checkPin(*policy, m.Part, m.Address(spec.Name), agent, m.Chair)
 	}
 	if err != nil {

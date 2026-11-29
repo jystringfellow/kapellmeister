@@ -362,9 +362,9 @@ func TestTuneDoesNotFallBackWhenAProviderStopsServing(t *testing.T) {
 		t.Fatalf("code=%d seated=%v out=%s", code, f.seated, out)
 	}
 }
-func TestANativeChairKeepsTodaysBehaviorMidRun(t *testing.T) {
+func TestANativeChairFallsBackMidRun(t *testing.T) {
 	fakeProfileInstall(t)
-	profiles := permissionCAO(t, map[string]cao.ProfilePermissions{"km-claude": {}}, nil)
+	profiles := permissionCAO(t, map[string]cao.ProfilePermissions{"km-claude": {}, "km-codex": {}}, nil)
 	f := &fallbackCAO{profileURL: profiles.URL, stopProvider: "claude_code", pane: "Usage limit reached"}
 	path, args := fallbackFixture(t, f, false)
 	data, _ := os.ReadFile(path)
@@ -374,12 +374,81 @@ func TestANativeChairKeepsTodaysBehaviorMidRun(t *testing.T) {
 	t.Setenv("CLAUDE_CONFIG_DIR", home)
 	writeFile(t, filepath.Join(home, "agents", "demo.md"), "---\nname: demo\n---\n")
 	out, err := captureStdout(t, func() error { return runCommand(args) })
-	if err == nil || strings.Contains(out, "takes the seat") {
+	if err != nil || !strings.Contains(out, "native definition no longer applies") {
 		t.Fatalf("err=%v out=%s", err, out)
 	}
+	found := false
 	for _, launch := range f.launches {
 		if launch.Provider == "codex" {
-			t.Fatal("native chair fell back to a non-native agent")
+			found = true
+			if strings.Contains(launch.Profile, "native") {
+				t.Fatalf("native profile for codex: %+v", launch)
+			}
+		}
+	}
+	if !found {
+		t.Fatal("replacement was not launched")
+	}
+	assertNativeDropOutputs(t, out)
+	telemetry, err := os.ReadFile(filepath.Join(onlyRunRecord(t), "telemetry.jsonl"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ordinary := false
+	for _, line := range strings.Split(string(telemetry), "\n") {
+		var rec loop.Record
+		if json.Unmarshal([]byte(line), &rec) == nil && rec.Chair != nil && rec.Chair.Provider == "codex" {
+			ordinary = true
+			if rec.Chair.NativeAgent != "" || rec.Chair.Manifest != nil || strings.Contains(rec.Chair.Profile, "native") {
+				t.Fatalf("replacement record=%+v", rec)
+			}
+		}
+	}
+	if !ordinary {
+		t.Fatal("no codex telemetry")
+	}
+	result := fallbackRecord(t, onlyRunRecord(t), "result.json")
+	changed, _ := result["native_files_changed"].([]any)
+	if len(result["native_chairs"].([]any)) != 1 || len(changed) != 0 {
+		t.Fatalf("native record=%v", result)
+	}
+}
+
+func assertNativeDropOutputs(t *testing.T, out string) {
+	t.Helper()
+	lines := strings.Split(out, "\n")
+	found := false
+	for i, line := range lines {
+		if strings.HasPrefix(line, "WARNING:") && strings.Contains(line, "native agent demo's") {
+			if i == 0 || !strings.Contains(lines[i-1], "takes the seat") || strings.Contains(lines[i-1], "(native agent demo)") {
+				t.Fatalf("seat warning not adjacent: %s", out)
+			}
+			found = true
+		}
+	}
+	if !found || !strings.Contains(out, "seats changed") || strings.Count(out, "native agent demo's tools") < 2 {
+		t.Fatalf("missing warnings: %s", out)
+	}
+	id := filepath.Base(onlyRunRecord(t))
+	for _, jsonMode := range []bool{false, true} {
+		var report, wait bytes.Buffer
+		ra, wa := []string{}, []string{id}
+		if jsonMode {
+			ra = []string{"-json"}
+			wa = []string{"-json", id}
+		}
+		if err := reportCommand(ra, &report, io.Discard); err != nil {
+			t.Fatal(err)
+		}
+		if err := waitCommand(wa, &wait, io.Discard); err != nil {
+			t.Fatal(err)
+		}
+		want := "native agent demo's tools"
+		if jsonMode {
+			want = `"native_dropped":true`
+		}
+		if !strings.Contains(report.String(), want) || !strings.Contains(wait.String(), want) {
+			t.Fatalf("report=%s wait=%s", report.String(), wait.String())
 		}
 	}
 }
@@ -493,5 +562,105 @@ func TestCurrentAndWatchedDoNotWaitForACandidatesPreflight(t *testing.T) {
 	next := <-done
 	if next.Provider != "pb" || hooks.Current(chair).Provider != "pb" {
 		t.Fatalf("next=%+v current=%+v", next, hooks.Current(chair))
+	}
+}
+
+func TestANativeChairWithOnlyLaterClaudeAgentsStaysUnwatchedMidRun(t *testing.T) {
+	fakeProfileInstall(t)
+	profiles := permissionCAO(t, map[string]cao.ProfilePermissions{"km-claude": {}, "km-claude2": {}}, nil)
+	f := &fallbackCAO{profileURL: profiles.URL, stopProvider: "claude_code", pane: "Usage limit reached"}
+	path, args := fallbackFixture(t, f, false)
+	data, _ := os.ReadFile(path)
+	writeFile(t, path, strings.Replace(string(data), "agents = ['b']", "agents = ['claude', 'claude2']\nnative_agent = 'demo'", 1))
+	writeFile(t, filepath.Join(loop.Home(), "config.toml"), "[agents]\navailable = ['a', 'b', 'same', 'claude', 'claude2']\n[agents.define]\na = 'pa:a'\nb = 'pb:b'\nsame = 'pa:other'\nclaude2 = 'claude_code:km-claude2'\n")
+	home := t.TempDir()
+	t.Setenv("CLAUDE_CONFIG_DIR", home)
+	writeFile(t, filepath.Join(home, "agents", "demo.md"), "---\nname: demo\n---\n")
+	out, err := captureStdout(t, func() error { return runCommand(args) })
+	if err == nil || strings.Contains(out, "takes the seat") {
+		t.Fatalf("err=%v out=%s", err, out)
+	}
+	for _, l := range f.launches {
+		if strings.Contains(l.Profile, "claude2") {
+			t.Fatalf("unexpected replacement: %+v", l)
+		}
+	}
+}
+
+func TestANativeChairFallsBackAfterABootFailure(t *testing.T) {
+	fakeProfileInstall(t)
+	profiles := permissionCAO(t, map[string]cao.ProfilePermissions{"km-claude": {}, "km-codex": {}}, nil)
+	f := &fallbackCAO{profileURL: profiles.URL, stopProvider: "claude_code", stopBoot: true}
+	path, args := fallbackFixture(t, f, false)
+	data, _ := os.ReadFile(path)
+	writeFile(t, path, strings.Replace(string(data), "agents = ['b']", "agents = ['claude', 'codex']\nnative_agent = 'demo'", 1))
+	writeFile(t, filepath.Join(loop.Home(), "config.toml"), "[agents]\navailable = ['a', 'b', 'same', 'claude', 'codex']\n[agents.define]\na = 'pa:a'\nb = 'pb:b'\nsame = 'pa:other'\n")
+	home := t.TempDir()
+	t.Setenv("CLAUDE_CONFIG_DIR", home)
+	writeFile(t, filepath.Join(home, "agents", "demo.md"), "---\nname: demo\n---\n")
+	out, err := captureStdout(t, func() error { return runCommand(args) })
+	if err != nil || !strings.Contains(out, "could not be seated") {
+		t.Fatalf("err=%v out=%s", err, out)
+	}
+	assertNativeDropOutputs(t, out)
+}
+
+func TestAClaudeAgentAfterAPreflightDropKeepsTheBoundNativeDefinition(t *testing.T) {
+	fakeProfileInstall(t)
+	profiles := permissionCAO(t, map[string]cao.ProfilePermissions{"km-claude": {}, "km-claude2": {}, "km-codex": {}}, nil)
+	f := &fallbackCAO{profileURL: profiles.URL}
+	path, args := fallbackFixture(t, f, false)
+	raw, _ := os.ReadFile(path)
+	writeFile(t, path, strings.Replace(string(raw), "agents = ['b']", "agents = ['claude', 'codex', 'claude2']\nnative_agent = 'demo'", 1))
+	writeFile(t, filepath.Join(loop.Home(), "config.toml"), "[agents]\navailable = ['a', 'b', 'same', 'claude', 'codex', 'claude2']\n[agents.define]\na = 'pa:a'\nb = 'pb:b'\nsame = 'pa:other'\nclaude2 = 'claude_code:km-claude2'\n")
+	home := t.TempDir()
+	t.Setenv("CLAUDE_CONFIG_DIR", home)
+	writeFile(t, filepath.Join(home, "agents", "demo.md"), "---\nname: demo\n---\n")
+	settings, err := loop.LoadSettings(loop.Home(), args[3])
+	if err != nil {
+		t.Fatal(err)
+	}
+	settings.Score.Score = loop.DefaultScore()
+	settings.PreflightTimeout = 0
+	spec, _, err := ensemble.Find("thorough", loop.Home(), args[3], settings.Defined)
+	if err != nil {
+		t.Fatal(err)
+	}
+	members, err := spec.Bind(settings.Defined, settings.Agents)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = resolveNativeMembers(args[3], spec.Portable(), members); err != nil {
+		t.Fatal(err)
+	}
+	index := -1
+	for i, m := range members {
+		if m.Chair.NativeAgent == "demo" {
+			index = i
+			break
+		}
+	}
+	if index < 0 {
+		t.Fatal("native chair missing")
+	}
+	native := members[index]
+	addr := native.Address(spec.Name)
+	replacement, err := spec.Seat(settings.Defined, native.Section, native.Name, "codex")
+	if err != nil {
+		t.Fatal(err)
+	}
+	members[index] = replacement
+	changes := []ensemble.SeatChange{{Address: addr, BlockedAgent: "claude", BlockedProvider: "claude_code", SeatedAgent: "codex", SeatedProvider: "codex", NativeAgent: "demo", NativeDropped: true}}
+	r := &runSeatFallback{definitions: map[string]loop.Chair{addr: native.Chair}}
+	policy := settings.Policy
+	client := cao.NewClient(args[5])
+	r.configure(client, args[3], settings, spec, members, changes, &policy, io.Discard)
+	replacement.Chair.Address = addr
+	got, err := r.next(context.Background(), &loop.ProviderStop{Chair: replacement.Chair, Text: "limit"}, loop.FallbackPoint{Step: "plan"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.NativeAgent != "demo" || got.Definition != native.Chair.Definition || got.DefinitionBase != native.Chair.DefinitionBase || got.Manifest != native.Chair.Manifest {
+		t.Fatalf("got=%+v native=%+v", got, native.Chair)
 	}
 }

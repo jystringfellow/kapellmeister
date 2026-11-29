@@ -532,3 +532,52 @@ func TestTextEnsembleAcceptsAnAvailableNameWithATierPinAndAChairTier(t *testing.
 		t.Fatal(err, out.String(), diag.String())
 	}
 }
+
+func TestEnsembleCheckPrintsNativeFallbackWarningsInTextAndJSON(t *testing.T) {
+	t.Setenv("KAPELLMEISTER_HOME", t.TempDir())
+	wt := t.TempDir()
+	cases := []struct {
+		agents, native string
+		warning        bool
+	}{
+		{`["claude", "codex"]`, `native_agent = "demo"`, true},
+		{`["claude", "claude"]`, `native_agent = "demo"`, false},
+		{`["claude", "codex"]`, "", false},
+	}
+	for _, tc := range cases {
+		text := strings.Replace(sectionedEnsemble, `agents = ["claude"]`, "agents = "+tc.agents+"\n"+tc.native, 1)
+		for _, jsonMode := range []bool{false, true} {
+			var out, diag bytes.Buffer
+			args := []string{"-worktree=" + wt, "-name=sample", "-"}
+			if jsonMode {
+				args = append([]string{"-json"}, args...)
+			}
+			if err := checkCommand("ensemble", args, strings.NewReader(text), &out, &diag, ""); err != nil {
+				t.Fatalf("%v output=%s diag=%s", err, out.String(), diag.String())
+			}
+			if jsonMode {
+				var doc struct {
+					Notes []string `json:"notes"`
+				}
+				if err := json.Unmarshal(out.Bytes(), &doc); err != nil {
+					t.Fatal(err)
+				}
+				found := false
+				for _, n := range doc.Notes {
+					found = found || strings.HasPrefix(n, "WARNING:")
+				}
+				if found != tc.warning {
+					t.Fatalf("notes=%v", doc.Notes)
+				}
+			} else {
+				found := false
+				for _, line := range strings.Split(out.String(), "\n") {
+					found = found || strings.HasPrefix(line, "WARNING:")
+				}
+				if found != tc.warning {
+					t.Fatalf("output=%s", out.String())
+				}
+			}
+		}
+	}
+}

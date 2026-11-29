@@ -511,9 +511,10 @@ func TestAnOrdinaryMissingReplyAndItsNudgeNeverCauseFallback(t *testing.T) {
 		t.Fatalf("err=%v next=%d steps=%+v", err, *next, f.steps)
 	}
 }
-func TestANativeChairNeverFallsBackMidRun(t *testing.T) {
+func TestAnUnwatchedNativeChairNeverFallsBackMidRun(t *testing.T) {
 	e, f, s, next := fallbackEngine(t)
 	e.Fallback.Current = nil
+	e.Fallback.Watched = func(string) ([]string, bool) { return nil, false }
 	s.Chair.NativeAgent = "native"
 	_, err := e.replayStep(context.Background(), s, true, false)
 	if err == nil || *next != 0 || len(f.steps) != 1 || f.steps[0].ReuseTerminal != "" {
@@ -831,5 +832,140 @@ func TestAHeadMoveByAReplayedChairNamesTheReplacement(t *testing.T) {
 	_, err := e.readOnlySteps(context.Background(), []Step{s})
 	if err == nil || !strings.Contains(err.Error(), "second:b") || !strings.Contains(err.Error(), "HEAD moved") {
 		t.Fatalf("err=%v", err)
+	}
+}
+
+func TestAChangedNativeDefinitionNeverTriggersFallback(t *testing.T) {
+	e, _, s, next := fallbackEngine(t)
+	seats := 0
+	e.Fallback.Seat = func(context.Context, Chair, string) (Seat, error) { seats++; return Seat{}, ErrNativeDefinition }
+	_, err := e.replayStep(context.Background(), s, true, false)
+	if !errors.Is(err, ErrNativeDefinition) || seats != 1 || *next != 0 {
+		t.Fatalf("err=%v seats=%d next=%d", err, seats, *next)
+	}
+}
+
+func TestANativeReplacementReceivesTheBorrowedPartOnReplayAndLaterSteps(t *testing.T) {
+	e, f, s, _ := fallbackEngine(t)
+	from := ".claude/agents/demo.md"
+	source := scoreFileSource(t)
+	source.Worktree = t.TempDir()
+	scoreFileGit(t, source.Worktree, "init", "-q")
+	scoreFileWrite(t, source.Home, "scores/small.toml", strings.Replace(smallScoreFile, "memory = \"fresh\"", "memory = \"fresh\"\nfrom = \""+from+"\"", 1))
+	scoreFileWrite(t, source.Worktree, from, "---\ntools: Read\nmodel: example\n---\nborrowed body\n")
+	scoreFileGit(t, source.Worktree, "add", ".")
+	scoreFileGit(t, source.Worktree, "commit", "-qm", "fixture")
+	loaded, err := LoadScore("small", source)
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.Score = loaded.Score
+	part, ok := e.Score.Part("drafter")
+	if !ok {
+		t.Fatal("missing part")
+	}
+	chair := Chair{Address: s.Chair.Address, Provider: "first", Profile: "a", NativeAgent: "demo", Manifest: &NativeManifest{Entries: []NativeManifestEntry{{Path: []byte(from), SHA256: part.FromSHA256}}}}
+	spec := ScoreStep{Name: "draft", Part: "drafter", Kind: KindProduce, Writes: "reply"}
+	s.Chair = chair
+	s.Prompt = e.brief(spec, handoff{}, s.ReplyPath, chair)
+	s.replacementPrompt = e.replacementBrief(spec, handoff{}, s.ReplyPath, chair)
+	if strings.Contains(s.Prompt, "borrowed body") || !strings.Contains(s.replacementPrompt, "borrowed body") {
+		t.Fatalf("native=%q replacement=%q", s.Prompt, s.replacementPrompt)
+	}
+	if _, err := e.replayStep(context.Background(), s, true, false); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.replayStep(context.Background(), s, true, false); err != nil {
+		t.Fatal(err)
+	}
+	if len(f.steps) != 3 || !strings.Contains(f.steps[1].Prompt, "Instructions from "+from+" follow, quoted as written:") || !strings.Contains(f.steps[1].Prompt, borrowedEndLine(from)) || strings.Contains(f.steps[1].Prompt, "tools: Read") || strings.Contains(f.steps[1].Prompt, "model: example") || !strings.Contains(f.steps[1].Prompt, "borrowed body") || !strings.Contains(f.steps[2].Prompt, "borrowed body") {
+		t.Fatalf("steps = %+v", f.steps)
+	}
+}
+
+func TestAReplacedReviewerReceivesBorrowedTextAndTheReadOnlyRetryInstruction(t *testing.T) {
+	e, f, s, _ := fallbackEngine(t)
+	defer e.cleanupSnapshot()
+	s.Name = "review"
+	s.Chair.NativeAgent = "demo"
+	s.Prompt = "native prompt"
+	s.replacementPrompt = "borrowed body"
+	e.Fallback.Current = func(c Chair) Chair { c.NativeAgent = ""; c.Provider = "second"; return c }
+	f.errFor = nil
+	f.actions["review"] = func(step Step) {
+		if step.Retry == 0 {
+			f.write("damage", "edited")
+		}
+		f.write(step.ReplyPath, "APPROVE")
+	}
+	_, err := e.readOnlySteps(context.Background(), []Step{s})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(f.steps) != 2 || !strings.Contains(f.steps[1].Prompt, "borrowed body") || !strings.Contains(f.steps[1].Prompt, readOnlyRetryPrompt(RunDirRel(e.Config.RunID))) {
+		t.Fatalf("steps=%+v", f.steps)
+	}
+}
+
+func TestAParallelReviewReplacementReceivesTheBorrowedPart(t *testing.T) {
+	e, f, s, _ := fallbackEngine(t)
+	defer e.cleanupSnapshot()
+	from := ".claude/agents/demo.md"
+	native := Chair{Address: s.Chair.Address, Provider: "first", Profile: "a", NativeAgent: "demo", Manifest: &NativeManifest{Entries: []NativeManifestEntry{{Path: []byte(from), SHA256: "hash"}}}}
+	spec := ScoreStep{Name: "review", Part: "writer", Kind: KindReview, Writes: "reply"}
+	e.Score = Score{Name: "custom", Steps: []ScoreStep{spec}, Parts: []Part{{Name: "writer", From: from, FromSHA256: "hash", Prompt: map[string]string{"review": "borrowed body"}}}}
+	e.Config.Chairs.Parts = map[string][]Chair{"writer": {native}}
+	e.Fallback.Current = func(c Chair) Chair { c.NativeAgent = ""; c.Manifest = nil; c.Provider = "second"; return c }
+	f.errFor = nil
+	f.actions["review"] = func(step Step) { f.write(step.ReplyPath, "APPROVE") }
+	_, err := e.parallelReplies(context.Background(), spec, 1, handoff{}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(f.steps) != 1 || !strings.Contains(f.steps[0].Prompt, "borrowed body") || !strings.Contains(f.steps[0].Prompt, borrowedEndLine(from)) {
+		t.Fatalf("steps=%+v", f.steps)
+	}
+}
+
+func TestANativeDropAttributesUsageToTheReplacementProvider(t *testing.T) {
+	e, f, s, _ := fallbackEngine(t)
+	defer e.cleanupSnapshot()
+	f.errFor = func(s Step) error {
+		if s.Chair.Provider == "claude_code" {
+			return errors.New("turn failed")
+		}
+		return nil
+	}
+	s.Chair.NativeAgent = "demo"
+	s.Chair.Provider = "claude_code"
+	current := s.Chair
+	e.Meter = fallbackUsageMeter{}
+	e.Fallback.Current = func(c Chair) Chair {
+		if c.Address == current.Address {
+			return current
+		}
+		return c
+	}
+	e.Fallback.Next = func(context.Context, *ProviderStop, FallbackPoint) (Chair, error) {
+		current = ordinaryChair(current)
+		current.Provider = "second"
+		return current, nil
+	}
+	if _, err := e.replayStep(context.Background(), s, true, false); err != nil {
+		t.Fatal(err)
+	}
+	seen := map[string]int64{}
+	dec := json.NewDecoder(bytes.NewReader(e.Records.(*bytes.Buffer).Bytes()))
+	for dec.More() {
+		var rec Record
+		if err := dec.Decode(&rec); err != nil {
+			t.Fatal(err)
+		}
+		if rec.Usage != nil {
+			seen[rec.Chair.Provider] += rec.Usage.InputTokens
+		}
+	}
+	if seen["claude_code"] != 100 || seen["second"] != 200 {
+		t.Fatal(seen)
 	}
 }

@@ -25,6 +25,7 @@ type MidRun struct {
 type SeatChange struct {
 	Mid             *MidRun      `json:"mid_run,omitempty"`
 	Reply           string       `json:"reply,omitempty"`
+	NativeDropped   bool         `json:"native_dropped,omitempty"`
 	NativeAgent     string       `json:"native_agent,omitempty"`
 	Address         string       `json:"address"`
 	BlockedAgent    string       `json:"blocked_agent"`
@@ -148,13 +149,16 @@ func SeatLines(changes []SeatChange, lost []ProvidersLost) []string {
 				}
 			}
 		}
-		if c.NativeAgent != "" {
+		if c.NativeAgent != "" && !c.NativeDropped {
 			line += " (native agent " + c.NativeAgent + ")"
 		}
 		if c.Reply == "message" {
 			line += " reply message"
 		}
 		lines = append(lines, line)
+		if c.NativeDropped {
+			lines = append(lines, fmt.Sprintf("WARNING: %s: the native definition no longer applies to that seat: native agent %s's tools, model and hooks tied to the agent name are dropped; %s plays from the part text", c.Address, c.NativeAgent, c.SeatedAgent))
+		}
 		lines = append(lines, c.Overlaps...)
 	}
 	for _, l := range lost {

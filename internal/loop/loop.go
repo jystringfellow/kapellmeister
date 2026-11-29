@@ -101,37 +101,38 @@ type Chairs struct {
 }
 
 type Step struct {
-	stopPrompt     string
-	stopCancel     context.CancelCauseFunc
-	fallbackMemory bool
-	fallbackLead   string
-	commits        func() []string
-	LastTurn       bool
-	PartName       string
-	Turn           int
-	RequestedBy    string
-	Request        int
-	Check          func(reply, source string) error
-	noNudge        bool
-	NudgedAfter    time.Duration
-	MemoryKey      string
-	Memory         string
-	MemoryReason   string
-	Retry          int
-	ChairName      string
-	Name           string
-	Round          int
-	Chair          Chair
-	Prompt         string
-	Dir            string
-	ReplyPath      string
-	UsageMatch     string
-	KeepTerminal   bool
-	ReuseTerminal  string
-	FreshTerminal  bool
-	Timeout        time.Duration
-	Label          string
-	Assignment     Assignment
+	replacementPrompt string
+	stopPrompt        string
+	stopCancel        context.CancelCauseFunc
+	fallbackMemory    bool
+	fallbackLead      string
+	commits           func() []string
+	LastTurn          bool
+	PartName          string
+	Turn              int
+	RequestedBy       string
+	Request           int
+	Check             func(reply, source string) error
+	noNudge           bool
+	NudgedAfter       time.Duration
+	MemoryKey         string
+	Memory            string
+	MemoryReason      string
+	Retry             int
+	ChairName         string
+	Name              string
+	Round             int
+	Chair             Chair
+	Prompt            string
+	Dir               string
+	ReplyPath         string
+	UsageMatch        string
+	KeepTerminal      bool
+	ReuseTerminal     string
+	FreshTerminal     bool
+	Timeout           time.Duration
+	Label             string
+	Assignment        Assignment
 }
 
 type StepResult struct {
@@ -685,6 +686,7 @@ func (e *Engine) step(ctx context.Context, s Step) (StepResult, error) {
 	if e.Fallback != nil && e.Fallback.Current != nil {
 		s.Chair = e.Fallback.Current(s.Chair)
 	}
+	s.useReplacementPrompt()
 	if s.stopPrompt == "" {
 		s.stopPrompt = s.Prompt
 	}
@@ -923,7 +925,7 @@ func (e *Engine) attempt(ctx context.Context, s Step) (StepResult, error) {
 			if closeUsage != nil {
 				closeUsage()
 			}
-			if ctx.Err() == nil {
+			if ctx.Err() == nil && !errors.Is(seatErr, ErrNativeDefinition) {
 				seatErr = &ProviderStop{Chair: chair, Text: cleanText(seatErr.Error()), SeatFailed: true}
 			}
 			rec.Error = seatErr.Error()
@@ -1245,7 +1247,11 @@ func (e *Engine) readOnlyStepsThen(ctx context.Context, steps []Step, then func(
 				}
 			}
 			steps[i].Retry = 1
-			steps[i].Prompt += "\n" + readOnlyRetryPrompt(RunDirRel(e.Config.RunID))
+			note := "\n" + readOnlyRetryPrompt(RunDirRel(e.Config.RunID))
+			steps[i].Prompt += note
+			if steps[i].replacementPrompt != "" {
+				steps[i].replacementPrompt += note
+			}
 		}
 	}
 	panic("unreachable")
@@ -1300,7 +1306,7 @@ func (e *Engine) parallelReplies(ctx context.Context, spec ScoreStep, round int,
 		}
 		reviews[i] = review{Name: name, Chair: chair, Path: path}
 		steps[i] = Step{Name: spec.Name, Round: round, Chair: chair, ChairName: chairName,
-			Prompt: e.brief(spec, hand, path, chair), ReplyPath: path}
+			Prompt: e.brief(spec, hand, path, chair), replacementPrompt: e.replacementBrief(spec, hand, path, chair), ReplyPath: path}
 	}
 
 	errs, err := e.readOnlyStepsThen(ctx, steps, func(i int) {

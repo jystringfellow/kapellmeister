@@ -190,3 +190,24 @@ func (e *Engine) requestBrief(partName string, chair Chair, brief, path, checkpo
 	prompt += checkpoint + "\n" + replyLine(chair, reply) + modifyLine(chair, KindProduce, reply, e.Config.ScratchDir)
 	return prompt, nil
 }
+
+func ordinaryChair(c Chair) Chair {
+	c.NativeAgent = ""
+	c.Manifest = nil
+	return c
+}
+
+func (e *Engine) replacementBrief(spec ScoreStep, h handoff, path string, c Chair) string {
+	part, ok := e.playingScore().Part(spec.Part)
+	if !ok || !c.SuppliesPart(part.From, part.FromSHA256) {
+		return ""
+	}
+	return e.brief(spec, h, path, ordinaryChair(c))
+}
+
+func (s *Step) useReplacementPrompt() {
+	if s.replacementPrompt != "" && s.Chair.NativeAgent == "" {
+		s.Prompt = s.replacementPrompt
+		s.replacementPrompt = ""
+	}
+}

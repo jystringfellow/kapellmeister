@@ -74,6 +74,17 @@ func rehearseCommand(args []string) error {
 		return err
 	}
 	printScoreFiles(os.Stdout, s.Score.Files, seated)
+	if *name != "" {
+		spec, found, findErr := ensemble.Find(*name, loop.Home(), wt, s.Defined)
+		if findErr != nil {
+			return findErr
+		}
+		if found {
+			for _, warning := range spec.NativeWarnings(s.Defined) {
+				fmt.Fprintln(os.Stdout, warning)
+			}
+		}
+	}
 	for _, note := range s.Score.Score.CommitNotes() {
 		fmt.Fprintln(os.Stdout, note)
 	}

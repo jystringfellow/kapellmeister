@@ -101,3 +101,47 @@ func TestAnImplementerMovingOntoAReviewersProviderRecordsTheOverlapOnItsOwnSeatC
 		t.Fatal(changes)
 	}
 }
+
+func TestANativeChairSeatsANonNativeReplacementAsAnOrdinaryChair(t *testing.T) {
+	s := Spec{Name: "test", Timeout: time.Hour, Sections: []Section{{Name: "review", Chairs: []ChairSpec{{Name: "lead", Part: "reviewer", NativeAgent: "demo", Focus: "security"}}}}}
+	m, err := s.Seat(loop.BuiltInAgents(), "review", "lead", "codex")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if m.Chair.NativeAgent != "" || m.Chair.NativeBase != "" || m.Chair.Definition != "" || m.Chair.DefinitionBase != "" || m.Chair.Manifest != nil || m.Chair.Reply != "" || m.Chair.Provider != "codex" || m.Chair.Focus != "security" || m.Chair.Timeout != time.Hour {
+		t.Fatalf("chair = %+v", m.Chair)
+	}
+	s.Sections[0].Chairs[0].Reply = loop.ReplyMessage
+	if _, err := s.Seat(loop.BuiltInAgents(), "review", "lead", "codex"); err == nil {
+		t.Fatal("message chair accepted codex")
+	}
+}
+
+func TestANativeDropIsMarkedAndWarned(t *testing.T) {
+	c := SeatChange{Address: "review.lead@test", NativeAgent: "demo", NativeDropped: true, SeatedAgent: "codex"}
+	lines := SeatLines([]SeatChange{c}, nil)
+	if len(lines) != 2 || !strings.HasPrefix(lines[1], "WARNING:") || strings.Contains(lines[0], "native agent") {
+		t.Fatalf("lines = %v", lines)
+	}
+	b, err := json.Marshal(c)
+	if err != nil || !strings.Contains(string(b), `"native_dropped":true`) {
+		t.Fatalf("json = %s, %v", b, err)
+	}
+}
+
+func TestNativeWarningsNameOnlyLaterNonClaudeAgents(t *testing.T) {
+	s := Spec{Name: "trio", Sections: []Section{{Name: "leads", Chairs: []ChairSpec{{Name: "implementer", NativeAgent: "demo", Agents: []string{"claude", "codex", "copilot"}}, {Name: "only", NativeAgent: "demo", Agents: []string{"claude", "claude"}}, {Name: "message", NativeAgent: "demo", Reply: loop.ReplyMessage, Agents: []string{"claude", "codex"}}}}}}
+	lines := s.NativeWarnings(loop.BuiltInAgents())
+	if len(lines) != 1 || !strings.HasPrefix(lines[0], "WARNING: leads.implementer@trio") || !strings.Contains(lines[0], "falls back to codex or copilot") {
+		t.Fatalf("warnings = %v", lines)
+	}
+}
+
+func TestANativeToNativeSeatChangeKeepsItsNameWithoutAWarningOrDropMarker(t *testing.T) {
+	c := SeatChange{NativeAgent: "demo", SeatedAgent: "claude2"}
+	lines := SeatLines([]SeatChange{c}, nil)
+	b, err := json.Marshal(c)
+	if err != nil || len(lines) != 1 || !strings.Contains(lines[0], "(native agent demo)") || strings.Contains(string(b), "native_dropped") {
+		t.Fatalf("lines=%v json=%s err=%v", lines, b, err)
+	}
+}

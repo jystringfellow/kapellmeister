@@ -315,3 +315,35 @@ func TestUnclearRepliesInAScoreUseTheClassifierForTheirStepKind(t *testing.T) {
 		}
 	}
 }
+
+func TestAReplacedBackgroundChairReceivesItsBorrowedPart(t *testing.T) {
+	e, f := otherScoreEngine(t)
+	path := ".claude/agents/scout.md"
+	native := Chair{Provider: "claude_code", Profile: "native", Address: "s.scout@e", NativeAgent: "scout", Manifest: &NativeManifest{Entries: []NativeManifestEntry{{Path: []byte(path), SHA256: "hash"}}}}
+	e.Score.Parts = append(e.Score.Parts, Part{Name: "scout", From: path, FromSHA256: "hash", Prompt: map[string]string{"survey": "borrowed body"}})
+	e.Config.Chairs.Parts["scout"] = []Chair{native}
+	e.Score.Steps = append([]ScoreStep{{Name: "outline", Kind: KindProduce, Part: "drafter", Writes: "reply", Exits: []Exit{{"done", "draft"}}}, {Name: "survey", Kind: KindProduce, Part: "scout", Writes: "reply", Background: true}}, e.Score.Steps...)
+	e.Fallback = &SeatFallback{Current: func(c Chair) Chair {
+		if c.Address == native.Address {
+			c.NativeAgent = ""
+			c.Manifest = nil
+			c.Provider = "codex"
+		}
+		return c
+	}}
+	f.actions["outline"] = func(s Step) { f.write(s.ReplyPath, "outline") }
+	f.actions["survey"] = func(s Step) { f.write(s.ReplyPath, "survey") }
+	f.actions["draft"] = func(s Step) { f.write(s.ReplyPath, "draft") }
+	if result := run(t, e); result.Outcome != Approved {
+		t.Fatal(result)
+	}
+	for _, s := range f.steps {
+		if s.Name == "survey" {
+			if s.Chair.Provider != "codex" || !strings.Contains(s.Prompt, "borrowed body") || !strings.Contains(s.Prompt, borrowedEndLine(path)) {
+				t.Fatalf("step=%+v", s)
+			}
+			return
+		}
+	}
+	t.Fatal("no survey")
+}

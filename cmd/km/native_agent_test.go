@@ -366,9 +366,9 @@ func TestANativeProfileWhosePermissionsDifferFromItsBaseIsReinstalled(t *testing
 	}
 }
 
-func TestSeatFallbackSkipsOtherProvidersForANativeChair(t *testing.T) {
+func TestSeatFallbackSeatsOtherProvidersForANativeChair(t *testing.T) {
 	fakeProfileInstall(t)
-	profiles := permissionCAO(t, map[string]cao.ProfilePermissions{"km-claude": {}, "km-claude2": {}}, nil)
+	profiles := permissionCAO(t, map[string]cao.ProfilePermissions{"km-claude": {}, "km-claude2": {}, "km-codex": {}}, nil)
 	f := &fallbackCAO{profileURL: profiles.URL, blocked: map[string]bool{"claude_code": true}, pane: "requires confirmation"}
 	path, args := fallbackFixture(t, f, false)
 	data, err := os.ReadFile(path)
@@ -384,8 +384,31 @@ func TestSeatFallbackSkipsOtherProvidersForANativeChair(t *testing.T) {
 	t.Setenv("CLAUDE_CONFIG_DIR", config)
 	writeFile(t, filepath.Join(config, "agents", "demo.md"), "---\nname: demo\n---\n")
 	out, err := captureStdout(t, func() error { return runCommand(args) })
-	if err == nil || !strings.Contains(err.Error(), "codex cannot play native agent demo (only claude_code can)") {
+	if err != nil || !strings.Contains(out, "native definition no longer applies") {
 		t.Fatalf("%v\n%s", err, out)
+	}
+	assertNativeDropOutputs(t, out)
+	for _, launch := range f.launches {
+		if launch.Provider == "codex" && strings.Contains(launch.Profile, "native") {
+			t.Fatalf("native codex profile: %+v", launch)
+		}
+	}
+	data, err = os.ReadFile(filepath.Join(onlyRunRecord(t), "telemetry.jsonl"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	found := false
+	for _, line := range strings.Split(string(data), "\n") {
+		var rec loop.Record
+		if json.Unmarshal([]byte(line), &rec) == nil && rec.Chair != nil && rec.Chair.Provider == "codex" {
+			found = true
+			if rec.Chair.NativeAgent != "" || rec.Chair.Manifest != nil || rec.Chair.Definition != "" {
+				t.Fatalf("replacement=%+v", rec.Chair)
+			}
+		}
+	}
+	if !found {
+		t.Fatal("no replacement telemetry")
 	}
 }
 
@@ -643,5 +666,51 @@ func TestAStandingRecordWhoseManifestHasNoSizesIsRefusedByReseatAndPlay(t *testi
 		if count.Load() != 0 {
 			t.Fatalf("received %d requests", count.Load())
 		}
+	}
+}
+
+func TestNativeFallbackWarningIsIdenticalInCheckRunRehearseAndAudition(t *testing.T) {
+	fakeProfileInstall(t)
+	profiles := permissionCAO(t, map[string]cao.ProfilePermissions{"km-claude": {}, "km-codex": {}}, nil)
+	f := &fallbackCAO{profileURL: profiles.URL}
+	path, args := fallbackFixture(t, f, false)
+	data, _ := os.ReadFile(path)
+	writeFile(t, path, strings.Replace(string(data), "agents = ['b']", "agents = ['claude', 'codex']\nnative_agent = 'demo'", 1))
+	writeFile(t, filepath.Join(loop.Home(), "config.toml"), "[agents]\navailable = ['a', 'b', 'same', 'claude', 'codex']\n[agents.define]\na = 'pa:a'\nb = 'pb:b'\nsame = 'pa:other'\n")
+	home := t.TempDir()
+	t.Setenv("CLAUDE_CONFIG_DIR", home)
+	writeFile(t, filepath.Join(home, "agents", "demo.md"), "---\nname: demo\n---\n")
+	var check, diag bytes.Buffer
+	if err := checkCommand("ensemble", []string{"-worktree", args[3], path}, nil, &check, &diag, ""); err != nil {
+		t.Fatalf("check %v %s %s", err, check.String(), diag.String())
+	}
+	warning := ""
+	for _, line := range strings.Split(check.String(), "\n") {
+		if strings.HasPrefix(line, "WARNING:") {
+			warning = line
+		}
+	}
+	if warning == "" {
+		t.Fatalf("no check warning: %s", check.String())
+	}
+	cases := []struct {
+		name string
+		run  func() error
+	}{
+		{"run", func() error { return runCommand(args) }},
+		{"rehearse", func() error {
+			return rehearseCommand([]string{"-worktree", args[3], "-ensemble", "thorough", "-task", "probe", "-cao", unreachableCAO})
+		}},
+		{"audition", func() error {
+			return auditionCommand([]string{"-worktree", args[3], "-ensemble", "thorough", "-cao", unreachableCAO})
+		}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			out, _ := captureStdout(t, tc.run)
+			if !strings.Contains(out, "\n"+warning+"\n") && !strings.HasPrefix(out, warning+"\n") {
+				t.Fatalf("missing %q in %s", warning, out)
+			}
+		})
 	}
 }

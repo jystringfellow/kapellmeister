@@ -683,6 +683,9 @@ func runAt(ctx context.Context, args []string, stdout, stderr io.Writer, handle 
 		if *ensembleName != "" {
 			fmt.Fprintf(output, "ensemble %s\nseat fallback %s\n", *ensembleName, map[bool]string{true: "on", false: "off"}[s.SeatFallback])
 		}
+		for _, warning := range fallbackSpec.NativeWarnings(s.Defined) {
+			fmt.Fprintln(output, warning)
+		}
 		printPolicy(output, &policy, s.Score.Score, len(stepChairs(chairs, s.Score.Score)["classify"]) > 0)
 		for _, note := range s.Score.Score.CommitNotes() {
 			fmt.Fprintln(output, note)
@@ -766,7 +769,11 @@ func runAt(ctx context.Context, args []string, stdout, stderr io.Writer, handle 
 	}
 	if len(changes) > 0 {
 		for _, line := range ensemble.SeatLines(changes, lost) {
-			fmt.Fprintf(output, "  seat    %s\n", plain(line))
+			if strings.HasPrefix(line, "WARNING:") {
+				fmt.Fprintln(output, plain(line))
+			} else {
+				fmt.Fprintf(output, "  seat    %s\n", plain(line))
+			}
 		}
 		originalImplementer := chairs.Implementer
 		chairs, err = ensemble.ChairsFor(s.Score.Score, members)
@@ -1582,7 +1589,8 @@ func runEnsemble(ctx context.Context, p ensembleRun) (sum ensembleSummary, runEr
 	start := time.Now()
 	origin, _ := gitOutput(p.Config.Worktree, "config", "--get", "remote.origin.url")
 	repository := repositoryOf(origin)
-	nativeBefore := nativeFileStates(p.Config.Worktree, p.Members)
+	nativeMembers := slices.Clone(p.Members)
+	nativeBefore := nativeFileStates(p.Config.Worktree, nativeMembers)
 	scoreBefore := map[string]string{}
 	if p.Tune == nil {
 		for _, file := range p.ScoreFiles {
@@ -1632,7 +1640,7 @@ func runEnsemble(ctx context.Context, p ensembleRun) (sum ensembleSummary, runEr
 			}
 			sum.DiffStat, _ = gitDiffStat(p.Config.Worktree, base)
 			recordScore(&sum)
-			recordNative(&sum, p.Config.Worktree, p.Ensemble, p.Members, nativeBefore)
+			recordNative(&sum, p.Config.Worktree, p.Ensemble, nativeMembers, nativeBefore)
 			if p.Tune != nil {
 				sum.Command, sum.Tune = p.Command, p.TuneSummary
 			}
@@ -1744,7 +1752,7 @@ func runEnsemble(ctx context.Context, p ensembleRun) (sum ensembleSummary, runEr
 	}
 	sum.LeadMayCommit = len(p.Score.CommitNotes()) > 0
 	recordScore(&sum)
-	recordNative(&sum, p.Config.Worktree, p.Ensemble, p.Members, nativeBefore)
+	recordNative(&sum, p.Config.Worktree, p.Ensemble, nativeMembers, nativeBefore)
 	if head != base {
 		sum.Head, sum.HeadMoved = head, true
 	}

@@ -30,6 +30,7 @@ type runSeatFallback struct {
 	later             map[string][]string
 	agents            map[string]string
 	history           map[string][]ensemble.TriedAgent
+	definitions       map[string]loop.Chair
 	changed           func([]ensemble.Member, []ensemble.SeatChange, []ensemble.ProvidersLost)
 }
 
@@ -60,7 +61,7 @@ func (r *runSeatFallback) configure(client *cao.Client, wt string, s loop.Settin
 	for _, m := range members {
 		first, later := spec.Listed(m.Section, m.Name, s.Agents, s.Defined)
 		addr := m.Address(spec.Name)
-		if m.Chair.NativeAgent != "" || len(later) == 0 {
+		if len(later) == 0 || (m.Chair.NativeAgent != "" && !ensemble.HasNonNative(later, s.Defined)) {
 			continue
 		}
 		r.later[addr] = slices.Clone(later)
@@ -156,7 +157,11 @@ func (r *runSeatFallback) next(ctx context.Context, stop *loop.ProviderStop, p l
 		agent := r.later[addr][0]
 		r.later[addr] = r.later[addr][1:]
 		r.mu.Unlock()
-		m, err := seatCandidate(ctx, r.client, r.settings, r.spec, original, agent, r.policy, r.blocked, "this run", r.output)
+		candidateOriginal := original
+		if def, ok := r.definitions[addr]; ok {
+			candidateOriginal.Chair = candidateOriginal.Chair.WithDefinitionOf(def)
+		}
+		m, err := seatCandidate(ctx, r.client, r.settings, r.spec, candidateOriginal, agent, r.policy, r.blocked, "this run", r.output)
 		provider := m.Chair.Provider
 		if provider == "" {
 			if resolved, resolveErr := r.settings.Defined.ResolveChair(agent); resolveErr == nil {
@@ -216,7 +221,7 @@ func (r *runSeatFallback) next(ctx context.Context, stop *loop.ProviderStop, p l
 		r.members[index] = m
 		members := slices.Clone(r.members)
 		r.mu.Unlock()
-		change := ensemble.SeatChange{Address: addr, BlockedAgent: r.agents[addr], BlockedProvider: stop.Chair.Provider, Reason: plain(stop.Text), SeatedAgent: agent, SeatedProvider: m.Chair.Provider, Tried: tried, Reply: m.Chair.Reply, Mid: &ensemble.MidRun{Step: p.Step, Round: p.Round, Turn: p.Turn, Request: p.Request, SeatFailed: stop.SeatFailed, MemoryLost: p.MemoryLost, Saved: p.Saved, Paths: p.Paths, PathsMore: p.PathsMore}}
+		change := ensemble.SeatChange{NativeAgent: original.Chair.NativeAgent, NativeDropped: original.Chair.NativeAgent != "" && m.Chair.NativeAgent == "", Address: addr, BlockedAgent: r.agents[addr], BlockedProvider: stop.Chair.Provider, Reason: plain(stop.Text), SeatedAgent: agent, SeatedProvider: m.Chair.Provider, Tried: tried, Reply: m.Chair.Reply, Mid: &ensemble.MidRun{Step: p.Step, Round: p.Round, Turn: p.Turn, Request: p.Request, SeatFailed: stop.SeatFailed, MemoryLost: p.MemoryLost, Saved: p.Saved, Paths: p.Paths, PathsMore: p.PathsMore}}
 		changes := []ensemble.SeatChange{change}
 		ensemble.FindOverlaps(r.spec.Name, before, members, changes)
 		change = changes[0]

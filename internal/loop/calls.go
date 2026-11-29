@@ -242,6 +242,10 @@ func (e *Engine) playCalls(ctx context.Context, spec ScoreStep, round int, chair
 		}
 		path := e.rel(fmt.Sprintf("%s.turn-%d%s.md", spec.Name, turn, suffix))
 		prompt := e.brief(spec, hand, path, chair) + "\nRequest index: " + index + "\n" + results + callsContract(spec, counts, turn, chair.Reply == ReplyMessage)
+		replacement := e.replacementBrief(spec, hand, path, chair)
+		if replacement != "" {
+			replacement += "\nRequest index: " + index + "\n" + results + callsContract(spec, counts, turn, chair.Reply == ReplyMessage)
+		}
 		var requests []leadRequest
 		check := func(reply, source string) error {
 			if source == ReplyScreen {
@@ -255,7 +259,7 @@ func (e *Engine) playCalls(ctx context.Context, spec ScoreStep, round int, chair
 		if err != nil {
 			return "", err
 		}
-		lead := Step{LastTurn: turn == spec.Turns, Name: spec.Name, Round: round, Turn: turn, Chair: chair, ReplyPath: path, Prompt: prompt, Check: check}
+		lead := Step{LastTurn: turn == spec.Turns, Name: spec.Name, Round: round, Turn: turn, Chair: chair, ReplyPath: path, Prompt: prompt, replacementPrompt: replacement, Check: check}
 		var earlier, accepted []string
 		for _, file := range kept {
 			if strings.Contains(file, ".request-") && !strings.HasSuffix(file, ".brief.md") {
@@ -343,7 +347,14 @@ func (e *Engine) playCalls(ctx context.Context, spec ScoreStep, round int, chair
 			if err != nil {
 				return "", err
 			}
-			steps = append(steps, Step{Name: spec.Name, PartName: request.Part, Turn: turn, RequestedBy: spec.Name, Request: i + 1, Round: round, Chair: called, ChairName: fmt.Sprintf("%s-%d", request.Part, i+1), ReplyPath: replyPath, Prompt: prompt})
+			replacement := ""
+			if part, ok := e.playingScore().Part(request.Part); ok && called.SuppliesPart(part.From, part.FromSHA256) {
+				replacement, err = e.requestBrief(request.Part, ordinaryChair(called), request.Brief, replyPath, cp.Line)
+				if err != nil {
+					return "", err
+				}
+			}
+			steps = append(steps, Step{Name: spec.Name, PartName: request.Part, Turn: turn, RequestedBy: spec.Name, Request: i + 1, Round: round, Chair: called, ChairName: fmt.Sprintf("%s-%d", request.Part, i+1), ReplyPath: replyPath, Prompt: prompt, replacementPrompt: replacement})
 			lines[i] = fmt.Sprintf("turn=%d request=%d part=%s chair=%s brief=%s", turn, i+1, request.Part, firstSet(called.Address, called.String()), briefPath)
 		}
 		if last {
