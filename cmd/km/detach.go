@@ -15,6 +15,7 @@ import (
 )
 
 type detachedLaunchRecord struct {
+	Base            string            `json:"base,omitempty"`
 	Score           *loop.LoadedScore `json:"score,omitempty"`
 	Command         string            `json:"command,omitempty"`
 	Checkout        string            `json:"checkout,omitempty"`
@@ -110,8 +111,19 @@ func recordDetachedFailure(ctx context.Context, dir string, launch detachedLaunc
 	if sig := loop.SignalOf(ctx); sig != nil {
 		reason = sig.Error()
 	}
-	base, _ := gitOutput(launch.Worktree, "rev-parse", "HEAD")
+	base := launch.Base
+	if base == "" {
+		base, _ = gitOutput(launch.Worktree, "rev-parse", "HEAD")
+	}
 	sum := ensembleSummary{SeatsChanged: state.SeatsChanged, ProvidersLost: state.ProvidersLost, Result: loop.Result{ReplySource: state.ReplySource, RunID: launch.RunID, Worktree: launch.Worktree, RunDir: filepath.Join(launch.Worktree, loop.RunDirRel(launch.RunID)), Outcome: loop.Failed, Reason: reason}, Ensemble: state.Ensemble, EnsembleSource: state.EnsembleSource, Why: state.Why, Repository: state.Repository, BaseBranch: launch.BaseBranch, Base: base, DurationMS: time.Since(state.Started).Milliseconds()}
+	sum.Commits, _ = runCommits(launch.Worktree, base)
+	if launch.Score != nil {
+		sum.LeadMayCommit = len(launch.Score.Score.CommitNotes()) > 0
+	}
+	if head, err := gitOutput(launch.Worktree, "rev-parse", "HEAD"); err == nil && head != base {
+		sum.Head, sum.HeadMoved = head, true
+	}
+	sum.DiffStat, _ = gitDiffStat(launch.Worktree, base)
 	if state.Seating != nil {
 		for _, section := range state.Seating.Sections {
 			for _, chair := range section.Chairs {

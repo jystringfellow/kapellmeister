@@ -101,6 +101,7 @@ type Chairs struct {
 }
 
 type Step struct {
+	commits       func() []string
 	LastTurn      bool
 	PartName      string
 	Turn          int
@@ -206,6 +207,7 @@ type Config struct {
 }
 
 type Record struct {
+	Commits       []string       `json:"commits,omitempty"`
 	Turn          int            `json:"turn,omitempty"`
 	RequestedBy   string         `json:"requested_by,omitempty"`
 	Request       int            `json:"request,omitempty"`
@@ -328,6 +330,7 @@ type Reseater interface {
 }
 
 type Engine struct {
+	base            string
 	replySources    map[string]string
 	replyScreen     atomic.Bool
 	replyTranscript atomic.Bool
@@ -384,6 +387,10 @@ func (e *Engine) ReplySource() string {
 }
 
 func (e *Engine) Run(ctx context.Context) (res Result, err error) {
+	e.base = ""
+	if base, err := e.gitOutput("rev-parse", "HEAD"); err == nil {
+		e.base = strings.TrimSpace(base)
+	}
 	e.replyScreen.Store(false)
 	e.replyTranscript.Store(false)
 	defer func() { res.ReplySource = e.ReplySource() }()
@@ -667,7 +674,10 @@ func (e *Engine) escalate(round, misses int) {
 
 func (e *Engine) step(ctx context.Context, s Step) (StepResult, error) {
 	if s.Chair.NativeAgent != "" {
-		const end = "Never commit, push, stash, create branches, or switch branches.\n"
+		end := neverCommitLine
+		if i := strings.Index(s.Prompt, mayCommitLine); i >= 0 && (strings.Index(s.Prompt, end) < 0 || i < strings.Index(s.Prompt, end)) {
+			end = mayCommitLine
+		}
 		if i := strings.Index(s.Prompt, end); i >= 0 && strings.HasPrefix(s.Prompt, "You are the ") {
 			i += len(end)
 			s.Prompt = s.Prompt[:i] + chairInstructions + s.Prompt[i:]
@@ -970,6 +980,9 @@ func (e *Engine) attempt(ctx context.Context, s Step) (StepResult, error) {
 				rec.Screen = tailChars(screen, 1500)
 			}
 		}
+	}
+	if s.commits != nil {
+		rec.Commits = s.commits()
 	}
 	rec.Kept = s.KeepTerminal && err == nil && out.TerminalID != ""
 	e.record(rec)

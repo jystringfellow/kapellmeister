@@ -122,7 +122,11 @@ func chairFileName(address string) string {
 
 func (e *Engine) loadLessons() {
 	e.lessons = make(map[lessonKey]chairLessons)
-	base, err := e.gitOutput("rev-parse", "HEAD")
+	base := e.base
+	var err error
+	if base == "" {
+		base, err = e.gitOutput("rev-parse", "HEAD")
+	}
 	if err != nil {
 		e.progress("  warning: lessons: cannot read base commit: %s", err)
 		return

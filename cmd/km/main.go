@@ -683,6 +683,9 @@ func runAt(ctx context.Context, args []string, stdout, stderr io.Writer, handle 
 			fmt.Fprintf(output, "ensemble %s\nseat fallback %s\n", *ensembleName, map[bool]string{true: "on", false: "off"}[s.SeatFallback])
 		}
 		printPolicy(output, &policy, s.Score.Score, len(stepChairs(chairs, s.Score.Score)["classify"]) > 0)
+		for _, note := range s.Score.Score.CommitNotes() {
+			fmt.Fprintln(output, note)
+		}
 		if s.Score.Score.Source == "" {
 			printPinnedEscalation(output, &policy, chairs.Implementer)
 		}
@@ -712,7 +715,11 @@ func runAt(ctx context.Context, args []string, stdout, stderr io.Writer, handle 
 		}
 	}
 	if *detach && *detachedLaunch == "" {
-		launch := detachedLaunchRecord{RunID: runID, Worktree: wt, BaseBranch: baseBranch, CreatedWorktree: createdWorktree, Task: text}
+		base, err := gitOutput(wt, "rev-parse", "HEAD")
+		if err != nil {
+			return err
+		}
+		launch := detachedLaunchRecord{RunID: runID, Worktree: wt, Base: base, BaseBranch: baseBranch, CreatedWorktree: createdWorktree, Task: text}
 		if s.Score.Score.Source != "" {
 			launch.Score = &s.Score
 		}
@@ -1507,6 +1514,8 @@ type nativeChairSummary struct {
 }
 
 type ensembleSummary struct {
+	Commits            []string                 `json:"commits"`
+	LeadMayCommit      bool                     `json:"lead_may_commit,omitempty"`
 	NativeFilesChanged []string                 `json:"native_files_changed,omitempty"`
 	NativeChairs       []nativeChairSummary     `json:"native_chairs,omitempty"`
 	SeatsChanged       []ensemble.SeatChange    `json:"seats_changed,omitempty"`
@@ -1608,6 +1617,12 @@ func runEnsemble(ctx context.Context, p ensembleRun) (sum ensembleSummary, runEr
 			}
 			res.Outcome, res.Reason = loop.Failed, reason
 			sum = ensembleSummary{SeatsChanged: p.SeatsChanged, ProvidersLost: p.ProvidersLost, Result: res, DurationMS: time.Since(start).Milliseconds(), Ensemble: p.Ensemble, EnsembleSource: p.EnsembleSource, Why: p.Why, Repository: repository, Base: base, BaseBranch: p.BaseBranch}
+			sum.Commits, _ = runCommits(p.Config.Worktree, base)
+			sum.LeadMayCommit = len(p.Score.CommitNotes()) > 0
+			if head, err := gitOutput(p.Config.Worktree, "rev-parse", "HEAD"); err == nil && head != base {
+				sum.Head, sum.HeadMoved = head, true
+			}
+			sum.DiffStat, _ = gitDiffStat(p.Config.Worktree, base)
 			recordScore(&sum)
 			recordNative(&sum, p.Config.Worktree, p.Ensemble, p.Members, nativeBefore)
 			if p.Tune != nil {
@@ -1694,6 +1709,11 @@ func runEnsemble(ctx context.Context, p ensembleRun) (sum ensembleSummary, runEr
 		}
 	}
 	sum = ensembleSummary{SeatsChanged: p.SeatsChanged, ProvidersLost: p.ProvidersLost, Result: res, DurationMS: time.Since(start).Milliseconds(), DiffStat: stat, Ensemble: p.Ensemble, EnsembleSource: p.EnsembleSource, Why: p.Why, Repository: repository, Base: base, BaseBranch: p.BaseBranch}
+	sum.Commits, err = runCommits(p.Config.Worktree, base)
+	if err != nil {
+		return sum, err
+	}
+	sum.LeadMayCommit = len(p.Score.CommitNotes()) > 0
 	recordScore(&sum)
 	recordNative(&sum, p.Config.Worktree, p.Ensemble, p.Members, nativeBefore)
 	if head != base {
@@ -1873,7 +1893,19 @@ func printHeadMoved(w io.Writer, sum ensembleSummary) {
 	base, _ := gitOutput(sum.Worktree, "rev-parse", "--short", sum.Base)
 	head, _ := gitOutput(sum.Worktree, "rev-parse", "--short", sum.Head)
 	subject, _ := gitOutput(sum.Worktree, "log", "-1", "--format=%s", sum.Head)
-	fmt.Fprintf(w, "  HEAD moved: %s → %s %q — the run's changes are in that commit\n", base, head, subject)
+	if sum.LeadMayCommit && len(sum.Commits) > 0 {
+		fmt.Fprintf(w, "  HEAD moved: %s → %s %q — %d commit(s) since the base are on the worktree's HEAD; km pushed nothing\n", base, head, subject, len(sum.Commits))
+	} else {
+		fmt.Fprintf(w, "  HEAD moved: %s → %s %q — the run's changes are in that commit\n", base, head, subject)
+	}
+}
+
+func runCommits(worktree, base string) ([]string, error) {
+	out, err := gitOutput(worktree, "--no-replace-objects", "rev-list", "--reverse", "--topo-order", base+"..HEAD")
+	if err != nil {
+		return []string{}, err
+	}
+	return append([]string{}, strings.Fields(out)...), nil
 }
 
 func gitOutput(worktree string, args ...string) (string, error) {

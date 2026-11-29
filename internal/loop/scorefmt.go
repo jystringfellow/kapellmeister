@@ -47,6 +47,9 @@ func (s Score) File() string {
 				parts[i] = strconv.Quote(part)
 			}
 			fmt.Fprintf(&out, "calls = [%s]\nturns = %d\n", strings.Join(parts, ", "), step.Turns)
+			if step.Commits {
+				out.WriteString("commits = true\n")
+			}
 			if step.Requests > 0 {
 				fmt.Fprintf(&out, "requests = %d\n", step.Requests)
 			}

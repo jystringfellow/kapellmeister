@@ -17,6 +17,7 @@ type scorePartFile struct {
 	Optional     bool    `toml:"optional"`
 }
 type scoreStepFile struct {
+	Commits     *bool             `toml:"commits"`
 	Calls       *[]string         `toml:"calls"`
 	Turns       *int              `toml:"turns"`
 	Requests    *int              `toml:"requests"`
@@ -92,7 +93,7 @@ func decodeScoreWithPartText(text, path, name string, ownPartText bool) (Score, 
 			if name, ok := step["name"].(string); ok {
 				subject = "step " + name
 			}
-			if err := scoreKeys(path, subject, step, "name", "kind", "part", "reads", "writes", "chairs", "background", "approve_when", "escalate", "next", "calls", "turns", "requests"); err != nil {
+			if err := scoreKeys(path, subject, step, "name", "kind", "part", "reads", "writes", "chairs", "background", "approve_when", "escalate", "next", "calls", "turns", "requests", "commits"); err != nil {
 				return Score{}, err
 			}
 		}
@@ -195,7 +196,10 @@ func decodeScoreWithPartText(text, path, name string, ownPartText bool) (Score, 
 				used[part] = true
 			}
 		}
-		spec := ScoreStep{Chairs: chairs, Name: step.Name, Kind: step.Kind, Part: step.Part, Reads: step.Reads, Writes: writes, Background: step.Background, ApproveWhen: approval, Escalate: step.Escalate}
+		if step.Commits != nil && (step.Calls == nil || step.Kind != KindProduce || writes == "reply") {
+			return Score{}, scoreError(path, subject, "commits is only for a calls step that edits the worktree")
+		}
+		spec := ScoreStep{Commits: step.Commits != nil && *step.Commits, Chairs: chairs, Name: step.Name, Kind: step.Kind, Part: step.Part, Reads: step.Reads, Writes: writes, Background: step.Background, ApproveWhen: approval, Escalate: step.Escalate}
 		if step.Calls != nil {
 			spec.Calls = *step.Calls
 			spec.Turns = valueOrZero(step.Turns)

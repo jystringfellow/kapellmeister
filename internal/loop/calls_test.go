@@ -1017,3 +1017,298 @@ func TestMessageCaptureNudgeNamesRequestsShape(t *testing.T) {
 		t.Fatalf("attempts %d", count)
 	}
 }
+
+func TestACommittingCallsLeadMayAdvanceHeadAndRecordsItsCommits(t *testing.T) {
+	for _, detached := range []bool{false, true} {
+		t.Run(fmt.Sprint(detached), func(t *testing.T) {
+			e, f := otherScoreEngine(t)
+			if detached {
+				if err := e.git("checkout", "--detach"); err != nil {
+					t.Fatal(err)
+				}
+			}
+			e.Score.Parts = append(e.Score.Parts, Part{Name: "critic", Memory: MemoryFresh})
+			e.Score.Steps = []ScoreStep{{Name: "draft", Kind: KindProduce, Part: "drafter", Calls: []string{"critic"}, Turns: 2, Commits: true, Exits: []Exit{{Name: "done", To: Approved}}}}
+			e.Config.Chairs.Parts["critic"] = []Chair{scoreChair("critic")}
+			var records bytes.Buffer
+			var commits []string
+			e.Records = &records
+			f.actions["draft"] = func(s Step) {
+				if !strings.Contains(s.Prompt, mayCommitLine) || strings.Contains(s.Prompt, neverCommitLine) {
+					t.Errorf("lead prompt: %s", s.Prompt)
+				}
+				for _, name := range []string{"first", "second"} {
+					if err := os.WriteFile(filepath.Join(s.Dir, name), []byte(name), 0600); err != nil {
+						t.Fatal(err)
+					}
+					if err := e.git("add", name); err != nil {
+						t.Fatal(err)
+					}
+					if err := e.git("-c", "user.name=Test", "-c", "user.email=test@example.com", "commit", "-m", name); err != nil {
+						t.Fatal(err)
+					}
+					head, err := e.gitOutput("rev-parse", "HEAD")
+					if err != nil {
+						t.Fatal(err)
+					}
+					commits = append(commits, strings.TrimSpace(head))
+				}
+				f.write(s.ReplyPath, "```km-requests\n[]\n```")
+			}
+			result := run(t, e)
+			if result.Outcome != Approved || !strings.Contains(records.String(), `"commits":["`+commits[0]+`","`+commits[1]+`"]`) {
+				t.Fatalf("result %+v records %s", result, records.String())
+			}
+		})
+	}
+}
+
+func TestCommittingLeadCheckpointShowsCommittedRangeAndOnlyDirtyCheckpoint(t *testing.T) {
+	e, _ := otherScoreEngine(t)
+	spec := ScoreStep{Commits: true}
+	previous, err := e.leadLookAt(spec, lookAt{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(e.Config.Worktree, "work"), []byte("work"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.git("add", "work"); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.git("-c", "user.name=Test", "-c", "user.email=test@example.com", "commit", "-m", "work"); err != nil {
+		t.Fatal(err)
+	}
+	current, err := e.leadLookAt(spec, previous)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(current.Line, "The lead's HEAD is "+current.Head) || !strings.Contains(current.Line, "git diff "+previous.Head+" "+current.Head) || strings.Contains(current.Line, "Checkpoint") {
+		t.Fatalf("clean: %+v", current)
+	}
+	if err := e.git("-c", "user.name=Test", "-c", "user.email=test@example.com", "commit", "--allow-empty", "-m", "second"); err != nil {
+		t.Fatal(err)
+	}
+	second, err := e.leadLookAt(spec, current)
+	if err != nil || second.Head == current.Head || !strings.Contains(second.Line, "git diff "+current.Head+" "+second.Head) {
+		t.Fatalf("second %+v: %v", second, err)
+	}
+	if err := os.WriteFile(filepath.Join(e.Config.Worktree, "work"), []byte("dirty"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	dirty, err := e.leadLookAt(spec, second)
+	if err != nil || !strings.Contains(dirty.Line, "Checkpoint") || dirty.Head != second.Head || strings.Contains(dirty.Line, "git diff "+second.Head+" "+dirty.Head) {
+		t.Fatalf("dirty: %+v %v", dirty, err)
+	}
+	legacy, err := e.leadLookAt(ScoreStep{}, previous)
+	if err != nil || !strings.Contains(legacy.Line, "Checkpoint") || strings.Contains(legacy.Line, "lead's HEAD") {
+		t.Fatalf("legacy %+v %v", legacy, err)
+	}
+	prompt, err := e.requestBrief("critic", Chair{}, "inspect", "reply", legacy.Line)
+	if err != nil || strings.Contains(prompt, "lead's HEAD") || !strings.Contains(prompt, neverCommitLine) {
+		t.Fatalf("legacy prompt %s: %v", prompt, err)
+	}
+}
+
+func TestReviewAfterACommitDiffsFromTheRunBaseAndPreservesTheTask(t *testing.T) {
+	e, _ := otherScoreEngine(t)
+	base, err := e.gitOutput("rev-parse", "HEAD")
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.base = strings.TrimSpace(base)
+	e.Config.Task = "Please run `git diff HEAD`"
+	if err := os.WriteFile(filepath.Join(e.Config.Worktree, "work"), []byte("work"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.git("add", "work"); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.git("-c", "user.name=Test", "-c", "user.email=test@example.com", "commit", "-m", "work"); err != nil {
+		t.Fatal(err)
+	}
+	prompt := e.brief(ScoreStep{Brief: "review"}, handoff{}, "reply", Chair{})
+	if !strings.Contains(prompt, "`git diff "+e.base+"`") || !strings.Contains(prompt, "Please run `git diff HEAD`") || !strings.Contains(prompt, "change includes the commits") {
+		t.Fatalf("prompt: %s", prompt)
+	}
+}
+
+func TestCommittingLeadRejectsResetAndBranchSwitch(t *testing.T) {
+	for _, action := range []string{"reset", "branch"} {
+		t.Run(action, func(t *testing.T) {
+			e, _ := otherScoreEngine(t)
+			old, err := e.headState()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := e.git("-c", "user.name=Test", "-c", "user.email=test@example.com", "commit", "--allow-empty", "-m", "advance"); err != nil {
+				t.Fatal(err)
+			}
+			before, err := e.headState()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if action == "reset" {
+				err = e.git("reset", "--hard", old.Commit)
+			} else {
+				err = e.git("checkout", "-b", "other")
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			after, err := e.headState()
+			if err != nil {
+				t.Fatal(err)
+			}
+			err = e.checkLeadHead(ScoreStep{Name: "draft", Commits: true}, 1, 1, before)
+			if err == nil || !strings.Contains(err.Error(), before.Commit) || !strings.Contains(err.Error(), after.Commit) {
+				t.Fatalf("before %+v after %+v error %v", before, after, err)
+			}
+		})
+	}
+}
+
+func TestCalledCommitAfterCommittingLeadRestoresTheLeadsHeadAndWork(t *testing.T) {
+	e, f := otherScoreEngine(t)
+	e.Score.Parts = append(e.Score.Parts, Part{Name: "critic", Memory: MemoryFresh})
+	e.Score.Steps = []ScoreStep{{Name: "draft", Kind: KindProduce, Part: "drafter", Calls: []string{"critic"}, Turns: 2, Commits: true, Exits: []Exit{{Name: "done", To: Approved}}}}
+	e.Config.Chairs.Parts["critic"] = []Chair{scoreChair("critic")}
+	var leadHead string
+	f.actions["draft"] = func(s Step) {
+		if s.Request > 0 {
+			if !strings.Contains(s.Prompt, leadHead) || !strings.Contains(s.Prompt, "Checkpoint") || !strings.Contains(s.Prompt, neverCommitLine) {
+				t.Errorf("called prompt: %s", s.Prompt)
+			}
+			if err := e.git("add", "-A"); err != nil {
+				t.Fatal(err)
+			}
+			if err := e.git("-c", "user.name=Test", "-c", "user.email=test@example.com", "commit", "-m", "called"); err != nil {
+				t.Fatal(err)
+			}
+			f.write(s.ReplyPath, "reply")
+			return
+		}
+		if s.Turn == 1 {
+			if err := os.WriteFile(filepath.Join(s.Dir, "committed"), []byte("lead"), 0600); err != nil {
+				t.Fatal(err)
+			}
+			if err := e.git("add", "committed"); err != nil {
+				t.Fatal(err)
+			}
+			if err := e.git("-c", "user.name=Test", "-c", "user.email=test@example.com", "commit", "-m", "lead"); err != nil {
+				t.Fatal(err)
+			}
+			leadHead, _ = e.gitOutput("rev-parse", "HEAD")
+			leadHead = strings.TrimSpace(leadHead)
+			if err := os.WriteFile(filepath.Join(s.Dir, "dirty"), []byte("lead work"), 0600); err != nil {
+				t.Fatal(err)
+			}
+			f.write(s.ReplyPath, "```km-requests\n[{\"part\":\"critic\",\"brief\":\"inspect\"}]\n```")
+		} else {
+			f.write(s.ReplyPath, "```km-requests\n[]\n```")
+		}
+	}
+	result := run(t, e)
+	head, _ := e.gitOutput("rev-parse", "HEAD")
+	dirty, err := os.ReadFile(filepath.Join(e.Config.Worktree, "dirty"))
+	if result.Outcome != Approved || strings.TrimSpace(head) != leadHead || err != nil || string(dirty) != "lead work" {
+		t.Fatalf("result %+v head %s expected %s dirty %q err %v", result, head, leadHead, dirty, err)
+	}
+}
+
+func TestCommittingImplementerKeepsUncommittedInstructionQuotedInTask(t *testing.T) {
+	e, _ := otherScoreEngine(t)
+	e.Config.Task = "Leave every change uncommitted in the worktree."
+	spec := ScoreStep{Name: "implement", Part: "implementer", Brief: "implement", Commits: true}
+	prompt := e.brief(spec, handoff{}, "reply", Chair{})
+	if !strings.Contains(prompt, taskBlock(e.Config.Task)) || strings.Count(prompt, "Leave every change uncommitted in the worktree.") != 1 {
+		t.Fatalf("prompt = %s", prompt)
+	}
+}
+
+func TestOnlyTheCommittingLeadMayCommitAndNativeInstructionsFollowItsPreamble(t *testing.T) {
+	e, f := otherScoreEngine(t)
+	spec := ScoreStep{Name: "draft", Part: "drafter", Kind: KindProduce, Calls: []string{"critic"}, Turns: 2, Commits: true}
+	for _, candidate := range []ScoreStep{{Name: "draft", Part: "drafter", Kind: KindProduce, Calls: []string{"critic"}, Turns: 2}, {Name: "inspect", Part: "checker", Kind: KindReview}} {
+		prompt := e.brief(candidate, handoff{}, "reply", Chair{})
+		if !strings.Contains(prompt, neverCommitLine) || strings.Contains(prompt, mayCommitLine) {
+			t.Fatalf("other prompt: %s", prompt)
+		}
+	}
+	chair := scoreChair("drafter")
+	chair.NativeAgent = "native"
+	prompt := e.brief(spec, handoff{}, "reply", chair)
+	f.actions["draft"] = func(s Step) { f.write(s.ReplyPath, "reply") }
+	_, err := e.step(context.Background(), Step{Name: "draft", Chair: chair, ReplyPath: "reply", Prompt: prompt})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := f.steps[len(f.steps)-1].Prompt
+	if !strings.Contains(got, mayCommitLine+chairInstructions) {
+		t.Fatalf("native prompt: %s", got)
+	}
+}
+
+func TestStepsAfterCommittingLeadReviewFromTheRunBaseWithoutRestores(t *testing.T) {
+	for _, commit := range []bool{false, true} {
+		t.Run(fmt.Sprint(commit), func(t *testing.T) {
+			e, f := otherScoreEngine(t)
+			e.Config.Task = "Please run `git diff HEAD`"
+			base, err := e.gitOutput("rev-parse", "HEAD")
+			if err != nil {
+				t.Fatal(err)
+			}
+			base = strings.TrimSpace(base)
+			e.Score.Parts = append(e.Score.Parts, Part{Name: "critic", Memory: MemoryFresh}, Part{Name: "gate"}, Part{Name: "custom", Prompt: map[string]string{"custom-review": "Review the change."}})
+			e.Score.Steps = []ScoreStep{
+				{Name: "draft", Kind: KindProduce, Part: "drafter", Calls: []string{"critic"}, Turns: 2, Commits: true, Exits: []Exit{{"done", "inspect"}}},
+				{Name: "inspect", Kind: KindReview, Part: "checker", Brief: "review", Exits: []Exit{{"approve", "custom-review"}, {"changes", "changes_requested"}}},
+				{Name: "custom-review", Kind: KindReview, Part: "custom", Exits: []Exit{{"approve", "rule"}, {"changes", "changes_requested"}}},
+				{Name: "rule", Kind: KindDecide, Part: "gate", Brief: "gate", Exits: []Exit{{"approve", "approved"}, {"changes", "changes_requested"}}},
+			}
+			e.Config.Chairs.Parts["critic"] = []Chair{scoreChair("critic")}
+			e.Config.Chairs.Parts["custom"] = []Chair{scoreChair("custom")}
+			e.Config.Chairs.Parts["gate"] = []Chair{scoreChair("gate")}
+			f.actions["draft"] = func(s Step) {
+				if commit {
+					if err := e.git("-c", "user.name=Test", "-c", "user.email=test@example.com", "commit", "--allow-empty", "-m", "lead"); err != nil {
+						t.Fatal(err)
+					}
+				}
+				f.write(s.ReplyPath, "```km-requests\n[]\n```")
+			}
+			f.actions["custom-review"] = func(s Step) { f.write(s.ReplyPath, "APPROVE\n") }
+			result := run(t, e)
+			if result.Outcome != Approved || len(result.Restores) != 0 {
+				t.Fatalf("result %+v", result)
+			}
+			for _, step := range f.steps {
+				if step.Name != "inspect" && step.Name != "rule" && step.Name != "custom-review" {
+					continue
+				}
+				if !strings.Contains(step.Prompt, neverCommitLine) || strings.Contains(step.Prompt, mayCommitLine) {
+					t.Errorf("step %s prompt %s", step.Name, step.Prompt)
+				}
+				if strings.Contains(step.Prompt, "HEAD has moved since this run's base") != commit {
+					t.Errorf("step %s prompt %s", step.Name, step.Prompt)
+				}
+				if commit && step.Name != "custom-review" {
+					outside := strings.Replace(step.Prompt, taskBlock(e.Config.Task), "", 1)
+					if !strings.Contains(outside, "`git diff "+base+"`") || strings.Contains(outside, "`git diff HEAD`") || !strings.Contains(step.Prompt, taskBlock(e.Config.Task)) {
+						t.Errorf("step %s prompt %s", step.Name, step.Prompt)
+					}
+				}
+			}
+		})
+	}
+}
+
+func TestCommittingImplementerKeepsUncommittedInstructionQuotedInLessons(t *testing.T) {
+	e, _ := otherScoreEngine(t)
+	e.Config.Task = "implement"
+	e.lessons = map[lessonKey]chairLessons{{part: "implement"}: {text: "Leave every change uncommitted in the worktree.\n"}}
+	prompt := e.brief(ScoreStep{Name: "implement", Part: "implementer", Brief: "implement", Commits: true}, handoff{}, "reply", Chair{})
+	if !strings.Contains(prompt, "<lessons>") || strings.Count(prompt, "Leave every change uncommitted in the worktree.") != 1 {
+		t.Fatalf("prompt: %s", prompt)
+	}
+}

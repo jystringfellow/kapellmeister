@@ -13,6 +13,34 @@ func FocusBlock(focus string) string {
 }
 
 func (e *Engine) brief(spec ScoreStep, h handoff, path string, chair Chair) string {
+	prompt := e.briefText(spec, h, path, chair)
+	if spec.Commits {
+		prompt = strings.Replace(prompt, neverCommitLine, mayCommitLine, 1)
+		if spec.Brief == "implement" {
+			protected := taskBlock(e.Config.Task) + e.lessonsFor(spec.Name, chair)
+			const marker = "\x00km-task-lessons\x00"
+			prompt = strings.Replace(prompt, protected, marker, 1)
+			prompt = strings.Replace(prompt, "Leave every change uncommitted in the worktree.\n", "", 1)
+			prompt = strings.Replace(prompt, marker, protected, 1)
+		}
+	}
+	if e.base != "" && spec.Brief != "test-plan" {
+		head, err := e.gitOutput("rev-parse", "HEAD")
+		if err == nil && strings.TrimSpace(head) != e.base {
+			if spec.Brief == "implement" || spec.Brief == "review" || spec.Brief == "gate" || e.playingScore().Source == "built-in" {
+				protected := taskBlock(e.Config.Task) + e.lessonsFor(spec.Name, chair)
+				const marker = "\x00km-task-lessons\x00"
+				prompt = strings.Replace(prompt, protected, marker, 1)
+				prompt = strings.NewReplacer("`git diff HEAD`", "`git diff "+e.base+"`", "uncommitted changes in this worktree", "changes in this worktree since commit "+e.base, "uncommitted change in this worktree", "changes in this worktree since commit "+e.base, "still uncommitted in this worktree", "still in this worktree").Replace(prompt)
+				prompt = strings.Replace(prompt, marker, protected, 1)
+			}
+			prompt += "HEAD has moved since this run's base commit " + e.base + ": the change includes the commits since it as well as anything uncommitted. Diff against " + e.base + " (`git diff " + e.base + "`, `git log " + e.base + "..HEAD`), not against HEAD.\n"
+		}
+	}
+	return prompt
+}
+
+func (e *Engine) briefText(spec ScoreStep, h handoff, path string, chair Chair) string {
 	if chair.Reply == ReplyMessage {
 		path = finalMessage
 	}

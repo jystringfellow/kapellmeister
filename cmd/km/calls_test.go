@@ -414,3 +414,57 @@ func TestReportCountsARequestThatChangesTheWorktreeOnce(t *testing.T) {
 		t.Fatalf("parts without score = %v", parts)
 	}
 }
+
+func TestScoreShowAndEnsembleCheckDisplayCommittingLead(t *testing.T) {
+	s := callsCommandFixture(t)
+	path := filepath.Join(loop.Home(), "scores/calls.toml")
+	writeFile(t, path, "[[steps]]\nname='lead'\nkind='produce'\npart='lead'\ncalls=['critic']\nturns=2\ncommits=true\nnext={done='approved'}\n")
+	ensemblePath := filepath.Join(loop.Home(), "ensembles/score.toml")
+	writeFile(t, ensemblePath, "score='calls'\n[sections.strings.chairs.lead]\npart='lead'\nagents=['codex']\n[sections.strings.chairs.critic]\npart='critic'\nagents=['codex']\n")
+	for _, args := range [][]string{{"show", "calls"}, {"show", "-json", "calls"}} {
+		var out, diag bytes.Buffer
+		if err := scoreCommand(args, &out, &diag); err != nil || !strings.Contains(out.String(), "commits") {
+			t.Fatalf("show %v: %s %v", args, out.String(), err)
+		}
+	}
+	for _, args := range [][]string{{"ensemble", "check", "-worktree", s.Worktree, ensemblePath}, {"ensemble", "check", "-json", "-worktree", s.Worktree, ensemblePath}} {
+		code, out := runCheck(t, args...)
+		if code != 0 || !strings.Contains(out, "the lead of step lead may commit") || !strings.Contains(out, "km pushes nothing") {
+			t.Fatalf("check %v: %d %s", args, code, out)
+		}
+	}
+}
+
+func TestCommitNoticesAppearInRehearseAuditionAndRunOnlyWhenEnabled(t *testing.T) {
+	for _, enabled := range []bool{false, true} {
+		t.Run(fmt.Sprint(enabled), func(t *testing.T) {
+			s := callsCommandFixture(t)
+			key := ""
+			if enabled {
+				key = "commits=true\n"
+			}
+			writeFile(t, filepath.Join(loop.Home(), "scores/calls.toml"), "[[steps]]\nname='lead'\nkind='produce'\npart='lead'\ncalls=['critic']\nturns=2\n"+key+"next={done='approved'}\n")
+			writeFile(t, filepath.Join(loop.Home(), "ensembles/score.toml"), "score='calls'\n[sections.strings.chairs.lead]\npart='lead'\nagents=['codex']\n[sections.strings.chairs.critic]\npart='critic'\nagents=['codex']\n")
+			notice := "the lead of step lead may commit; the run leaves those commits on the worktree's HEAD; km pushes nothing"
+			for name, invoke := range map[string]func() error{
+				"rehearse": func() error {
+					return rehearseCommand([]string{"-worktree", s.Worktree, "-ensemble", "score", "-task", "probe", "-cao", unreachableCAO})
+				},
+				"audition": func() error {
+					return auditionCommand([]string{"-worktree", s.Worktree, "-ensemble", "score", "-cao", unreachableCAO})
+				},
+				"run": func() error {
+					return runCommand([]string{"-worktree", s.Worktree, "-ensemble", "score", "-task", "probe", "-cao", unreachableCAO})
+				},
+			} {
+				out, err := captureStdout(t, invoke)
+				if err == nil || !strings.Contains(err.Error(), "connect") {
+					t.Fatalf("%s did not reach CAO: output %s error %v", name, out, err)
+				}
+				if strings.Contains(out, notice) != enabled {
+					t.Errorf("%s enabled %v output %s", name, enabled, out)
+				}
+			}
+		})
+	}
+}
