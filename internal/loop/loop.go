@@ -923,7 +923,7 @@ func (e *Engine) attempt(ctx context.Context, s Step) (StepResult, error) {
 			if closeUsage != nil {
 				closeUsage()
 			}
-			if ctx.Err() == nil {
+			if ctx.Err() == nil && !accessError(seatErr) {
 				seatErr = &ProviderStop{Chair: chair, Text: cleanText(seatErr.Error()), SeatFailed: true}
 			}
 			rec.Error = seatErr.Error()
@@ -945,10 +945,10 @@ func (e *Engine) attempt(ctx context.Context, s Step) (StepResult, error) {
 	if out.TerminalID == "" && e.fallbackOn(chair) {
 		out.TerminalID = s.ReuseTerminal
 	}
-	if stop, ok := context.Cause(attemptCtx).(*ProviderStop); ok && ctx.Err() == nil {
+	if stop, ok := context.Cause(attemptCtx).(*ProviderStop); ok && ctx.Err() == nil && !accessError(err) {
 		err = stop
 	}
-	if seated && errors.Is(err, ErrReuseRefused) && ctx.Err() == nil {
+	if seated && errors.Is(err, ErrReuseRefused) && ctx.Err() == nil && !accessError(err) {
 		err = &ProviderStop{Chair: chair, Text: cleanText(err.Error()), SeatFailed: true}
 	}
 	e.rememberFinishedTerminal(out.TerminalID)

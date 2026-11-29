@@ -100,6 +100,54 @@ func TestACAOErrorBeforeTheFirstCueFallsBack(t *testing.T) {
 		t.Fatal("no fallback")
 	}
 }
+
+func TestAccessErrorsNeverReplaceAChair(t *testing.T) {
+	for _, status := range []int{401, 403} {
+		t.Run(fmt.Sprint(status), func(t *testing.T) {
+			for _, duringSeat := range []bool{true, false} {
+				e, f, s, next := fallbackEngine(t)
+				accessErr := &cao.HTTPError{Status: status, Body: "access denied"}
+				if duringSeat {
+					e.Fallback.Seat = func(_ context.Context, c Chair, _ string) (Seat, error) {
+						if c.Provider == "first" {
+							return Seat{}, accessErr
+						}
+						return Seat{TerminalID: "watched"}, nil
+					}
+				} else {
+					f.errFor = func(step Step) error {
+						if step.Chair.Provider == "first" {
+							return reuseRefusedError{accessErr}
+						}
+						return nil
+					}
+				}
+				_, err := e.replayStep(context.Background(), s, false, false)
+				if !errors.Is(err, accessErr) || *next != 0 {
+					t.Fatalf("duringSeat=%v err=%v replacements=%d", duringSeat, err, *next)
+				}
+			}
+		})
+	}
+}
+
+func TestAnAccessErrorTakesPrecedenceOverPaneText(t *testing.T) {
+	e, f, s, next := fallbackEngine(t)
+	accessErr := &cao.HTTPError{Status: 403, Body: "access denied"}
+	f.contextActions = map[string]func(context.Context, Step) error{"implement": func(ctx context.Context, step Step) error {
+		if step.Chair.Provider != "first" {
+			f.write(step.ReplyPath, "done")
+			return nil
+		}
+		e.pollBlockers(ctx)
+		e.pollBlockers(ctx)
+		return accessErr
+	}}
+	_, err := e.replayStep(context.Background(), s, false, false)
+	if !errors.Is(err, accessErr) || *next != 0 {
+		t.Fatalf("err=%v replacements=%d", err, *next)
+	}
+}
 func TestAProcessingPaneAndOrdinaryFailuresNeverFallBack(t *testing.T) {
 	for _, kind := range []string{"processing", "no signal", "cancelled", "refused"} {
 		t.Run(kind, func(t *testing.T) {

@@ -9,10 +9,14 @@ import (
 	"github.com/charmbracelet/x/ansi"
 )
 
-var providerStopPatterns = regexp.MustCompile(`(?i)you(['’]ve| have) (hit|reached) your [^.]{0,40}limit|you(['’]re| are) out of usage credits|your org is out of usage|usage limit reached|credit balance is too low|exceeded its copilot budget|individual quota reached|exceeded retry limit, last status: 429|please run /login|please log out and sign in again`)
+var providerStopPatterns = regexp.MustCompile(`(?i)^(?:you(['’]ve| have) (hit|reached) your [^.]{0,40}limit|you(['’]re| are) out of usage credits|your org is out of usage|usage limit reached|credit balance is too low|exceeded its copilot budget|individual quota reached|exceeded retry limit, last status: 429)$`)
 
 func FindProviderStop(screen, prompt string) string {
-	lines := strings.Split(ansi.Strip(screen), "\n")
+	screen = ansi.Strip(screen)
+	if FindPermissionDialog(screen) != "" {
+		return ""
+	}
+	lines := strings.Split(screen, "\n")
 	prompt = cleanText(ansi.Strip(prompt))
 	count := 0
 	for i := len(lines) - 1; i >= 0 && count < 8; i-- {
@@ -38,7 +42,7 @@ func FindProviderStop(screen, prompt string) string {
 
 func providerStopStatus(status string) bool {
 	switch status {
-	case "idle", "completed", "error", "waiting_user_answer":
+	case "idle", "completed", "error":
 		return true
 	default:
 		return false

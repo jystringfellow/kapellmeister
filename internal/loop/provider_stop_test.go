@@ -19,8 +19,6 @@ func TestEveryProviderStopPatternMatchesItsMessageAndNotItsNearMiss(t *testing.T
 		{"Exceeded its Copilot budget", "Exceeded its projected Copilot budget"},
 		{"Individual quota reached", "Individual quota nearly reached"},
 		{"Exceeded retry limit, last status: 429", "Exceeded retry limit, last status: 500"},
-		{"Please run /login", "Please do not run /login"},
-		{"Please log out and sign in again", "Please log out and sign in later"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.positive, func(t *testing.T) {
@@ -31,6 +29,19 @@ func TestEveryProviderStopPatternMatchesItsMessageAndNotItsNearMiss(t *testing.T
 				t.Errorf("matched near miss %q: %q", tc.near, got)
 			}
 		})
+	}
+}
+
+func TestProviderStopsDoNotIncludePermissionRequestsAuthenticationOrAgentProse(t *testing.T) {
+	for _, screen := range []string{
+		"Usage limit reached\nDo you want to proceed?\nEsc to cancel",
+		"Please run /login",
+		"Please log out and sign in again",
+		"The documentation now says \"Usage limit reached\".",
+	} {
+		if got := FindProviderStop(screen, ""); got != "" {
+			t.Errorf("unexpected provider stop: %q", got)
+		}
 	}
 }
 
@@ -57,7 +68,7 @@ func TestAProviderStopIsReadOnlyFromAnEligibleTerminalStatus(t *testing.T) {
 	for _, tc := range []struct {
 		status string
 		match  bool
-	}{{"idle", true}, {"completed", true}, {"error", true}, {"waiting_user_answer", true}, {"processing", false}, {"unknown", false}, {"", false}} {
+	}{{"idle", true}, {"completed", true}, {"error", true}, {"waiting_user_answer", false}, {"processing", false}, {"unknown", false}, {"", false}} {
 		t.Run(tc.status, func(t *testing.T) {
 			w := &fakeWatcher{terminals: []WatchedTerminal{{ID: "t", Status: tc.status}}, screens: map[string]string{"t": "Usage limit reached"}}
 			e := &Engine{Watcher: w}

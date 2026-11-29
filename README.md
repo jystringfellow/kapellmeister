@@ -918,16 +918,15 @@ a BLOCKED chair stops the run and the error names its later agents. `km config` 
 banner show `seat fallback on` or `seat fallback off`.
 
 During `km run`, non-native ensemble chairs with later listed agents also fall back when
-an idle, completed, error, or waiting terminal ends with a recognized provider refusal:
-exhausted usage, rate-limit retries, credits or budget, or rejected credentials. km reads only
-the last eight non-empty pane lines containing letters or digits, excludes text quoted from
-the brief, and requires the same message on two blocker polls to end a stuck turn early.
-A processing terminal never triggers this check. Ordinary timeouts, missing or refused replies,
-guard failures and cancellation keep their normal behavior. A failed terminal boot also tries
-the next agent after transient CAO errors receive the usual preflight retries or another boot
-error is retried once; a boot timeout is not retried on that provider. The rejected-credentials
-wording (`please run /login`, `please log out and sign in again`) and copilot_cli rate-limit
-and sign-in wording are unverified against a live provider, so km may not recognise them.
+an idle, completed or error terminal ends with a recognized provider availability message:
+exhausted usage, rate-limit retries, credits or budget. km reads only the last eight non-empty
+pane lines containing letters or digits, requires a whole-line match, excludes text quoted
+from the brief, and requires the same message on two blocker polls to end a stuck turn early.
+Processing terminals, terminals waiting for an answer, permission dialogs, rejected credentials,
+ordinary timeouts, missing or refused replies, guard failures and cancellation do not trigger
+fallback. A failed terminal boot also tries the next agent after transient CAO errors receive
+the usual preflight retries or another boot error is retried once; a boot timeout is not retried
+on that provider. HTTP 401 and 403 failures do not trigger mid-run fallback.
 
 The next agent must be available or a permitted `provider:profile[:model]` entry. km reuses a
 passed preflight, skips providers already blocked in the run, and keeps the replacement in the

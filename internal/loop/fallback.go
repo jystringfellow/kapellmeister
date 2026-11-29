@@ -4,10 +4,13 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
 	"time"
+
+	"github.com/jystringfellow/kapellmeister/internal/cao"
 )
 
 type ProviderStop struct {
@@ -51,9 +54,14 @@ func (e *Engine) watched(c Chair) ([]string, bool) {
 	return e.Fallback.Watched(c.Address)
 }
 func (e *Engine) fallbackOn(c Chair) bool { _, ok := e.watched(c); return ok && e.Fallback.On }
+func accessError(err error) bool {
+	var httpErr *cao.HTTPError
+	return errors.As(err, &httpErr) && (httpErr.Status == http.StatusUnauthorized || httpErr.Status == http.StatusForbidden)
+}
+
 func (e *Engine) providerFailure(ctx context.Context, s Step, out StepResult, err error) error {
 	var refused replyRefused
-	if err == nil || ctx.Err() != nil || stopped(err) != nil || errors.As(err, &refused) || errors.Is(err, ErrReuseRefused) {
+	if err == nil || ctx.Err() != nil || stopped(err) != nil || errors.As(err, &refused) || errors.Is(err, ErrReuseRefused) || accessError(err) {
 		return err
 	}
 	later, ok := e.watched(s.Chair)
@@ -76,11 +84,11 @@ func (e *Engine) seatForTurn(ctx context.Context, s Step) (Seat, error) {
 		}
 		if seat.TerminalID != "" {
 			if releaseErr := e.Stepper.Release(context.WithoutCancel(ctx), seat.TerminalID); releaseErr != nil {
-				return seat, fmt.Errorf("%v; ending terminal: %w", err, releaseErr)
+				return seat, fmt.Errorf("%w; ending terminal: %w", err, releaseErr)
 			}
 			seat.TerminalID = ""
 		}
-		if ctx.Err() != nil || errors.Is(err, context.DeadlineExceeded) {
+		if ctx.Err() != nil || errors.Is(err, context.DeadlineExceeded) || accessError(err) {
 			return seat, err
 		}
 		if !transientSeatFailure(err, e.Fallback.Session) {
