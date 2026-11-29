@@ -252,6 +252,15 @@ func (e *Engine) playCalls(ctx context.Context, spec ScoreStep, round int, chair
 			return "", err
 		}
 		lead := Step{LastTurn: turn == spec.Turns, Name: spec.Name, Round: round, Turn: turn, Chair: chair, ReplyPath: path, Prompt: prompt, Check: check}
+		var earlier, accepted []string
+		for _, file := range kept {
+			if strings.Contains(file, ".request-") && !strings.HasSuffix(file, ".brief.md") {
+				accepted = append(accepted, file)
+			} else if strings.Contains(file, ".turn-") && !strings.Contains(file, ".request-") {
+				earlier = append(earlier, file)
+			}
+		}
+		lead.fallbackLead = fmt.Sprintf("You replace the lead of this step, whose provider stopped serving at turn %d. Its unwritten reasoning is lost. Before acting, read the request index %s, the earlier turn files %s and the accepted replies %s.", turn, index, firstSet(strings.Join(earlier, ", "), "none"), firstSet(strings.Join(accepted, ", "), "none"))
 		if spec.Commits {
 			cursor := before.Commit
 			lead.commits = func() []string {
@@ -281,7 +290,7 @@ func (e *Engine) playCalls(ctx context.Context, spec ScoreStep, round int, chair
 				err = errs[0]
 			}
 		} else {
-			_, err = e.step(ctx, lead)
+			_, err = e.replayStep(ctx, lead, true, spec.Commits)
 		}
 		if headErr := e.checkLeadHead(spec, round, turn, before); headErr != nil {
 			return "", headErr
@@ -354,22 +363,38 @@ func (e *Engine) playCalls(ctx context.Context, spec ScoreStep, round int, chair
 				if err != nil {
 					return "", fmt.Errorf("read km's run files before request %d: %w", step.Request, err)
 				}
-				_, reqErr := e.step(ctx, step)
-				reqErr, err = e.guardRequest(snapshot, head, step, reqErr)
-				if err != nil {
-					return "", err
+				var reqErr error
+				for {
+					_, reqErr = e.step(ctx, step)
+					cutErr := reqErr
+
+					reqErr, err = e.guardRequest(snapshot, head, step, reqErr)
+					if err != nil {
+						return "", err
+					}
+					if info, err := os.Lstat(runDir); err != nil || !info.IsDir() {
+						return "", e.recordRunDirectoryLost(step)
+					}
+					changed, err := e.restoreRunFiles(files)
+					if err != nil {
+						return "", fmt.Errorf("request %d by %s changed km's run files: %w", step.Request, requestChair(step), err)
+					}
+					if len(changed) > 0 {
+						reqErr = e.recordRunFilesRestore(step, changed)
+					} else if reqErr == nil {
+						kept = append(kept, step.ReplyPath)
+					}
+					if stopped(cutErr) != nil && e.fallbackOn(step.Chair) && ctx.Err() == nil {
+						if nextErr := e.replaceStopped(ctx, &step, cutErr, FallbackPoint{}); nextErr != nil {
+							reqErr = nextErr
+							break
+						}
+						continue
+					}
+					break
 				}
-				if info, err := os.Lstat(runDir); err != nil || !info.IsDir() {
-					return "", e.recordRunDirectoryLost(step)
-				}
-				changed, err := e.restoreRunFiles(files)
-				if err != nil {
-					return "", fmt.Errorf("request %d by %s changed km's run files: %w", step.Request, requestChair(step), err)
-				}
-				if len(changed) > 0 {
-					reqErr = e.recordRunFilesRestore(step, changed)
-				} else if reqErr == nil {
-					kept = append(kept, step.ReplyPath)
+				if e.Fallback != nil && e.Fallback.Current != nil {
+					step.Chair = e.Fallback.Current(step.Chair)
 				}
 				line := fmt.Sprintf("turn=%d request=%d part=%s chair=%s", step.Turn, step.Request, step.PartName, firstSet(step.Chair.Address, step.Chair.String()))
 				if reqErr != nil {

@@ -159,7 +159,7 @@ func (e *Engine) walkScore(ctx context.Context, res Result, verify VerifyResult,
 						err = errs[0]
 					}
 				} else {
-					_, err = e.step(ctx, step)
+					_, err = e.replayStep(ctx, step, true, false)
 				}
 				if err != nil {
 					return e.fail(res, err), nil
@@ -337,6 +337,6 @@ func (e *Engine) testFailure(ctx context.Context, res Result, err error) Result 
 func (e *Engine) backgroundStep(ctx context.Context, step Step) (chan error, context.CancelFunc) {
 	ctx, cancel := context.WithCancel(ctx)
 	done := make(chan error, 1)
-	go func() { _, err := e.step(ctx, step); done <- err }()
+	go func() { _, err := e.replayStep(ctx, step, false, false); done <- err }()
 	return done, cancel
 }

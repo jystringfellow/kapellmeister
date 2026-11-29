@@ -334,3 +334,34 @@ func (e *Engine) cleanupSnapshot() {
 		e.snapshotDir = ""
 	}
 }
+
+func (e *Engine) savePartial(snapshot *workSnapshot) (string, []string, int, error) {
+	tree, err := e.currentSnapshotTree(snapshot)
+	if err != nil {
+		return "", nil, 0, err
+	}
+	state, err := e.treeState()
+	if err != nil {
+		return "", nil, 0, err
+	}
+	head, err := e.gitOutput("rev-parse", "HEAD")
+	if err != nil {
+		return "", nil, 0, err
+	}
+	if tree == snapshot.Tree && state == snapshot.State && head == snapshot.Head {
+		return "", nil, 0, nil
+	}
+	paths, more, err := e.snapshotPaths(snapshot, tree)
+	if err != nil {
+		return "", nil, 0, err
+	}
+	old := e.snapshotDir
+	e.snapshotDir = ""
+	saved, err := e.takeSnapshot()
+	dir := e.snapshotDir
+	e.snapshotDir = old
+	if err != nil {
+		return dir, paths, more, fmt.Errorf("saving partial work in %s: %w", dir, err)
+	}
+	return saved.Dir, paths, more, nil
+}

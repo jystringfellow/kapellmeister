@@ -2,7 +2,10 @@ package loop
 
 import (
 	"context"
+	"errors"
 	"io"
+	"os"
+	"path/filepath"
 	"sort"
 	"strings"
 	"sync"
@@ -76,6 +79,7 @@ type watchState struct {
 	running  map[uint64]Step
 	blocked  map[string]blockedChair
 	finished map[string]bool
+	stops    map[string]string
 }
 
 func (e *Engine) startWatcher(ctx context.Context) func() {
@@ -117,6 +121,7 @@ func (e *Engine) watchStep(s Step) func() {
 	e.watch.next++
 	id := e.watch.next
 	e.watch.running[id] = s
+	delete(e.watch.stops, s.ReuseTerminal)
 	e.watch.Unlock()
 	finished := make(chan struct{})
 	if e.Watcher != nil && e.Config.BlockerPoll > 0 && s.ReuseTerminal == "" && s.Label != "" {
@@ -127,6 +132,7 @@ func (e *Engine) watchStep(s Step) func() {
 		e.watch.Lock()
 		defer e.watch.Unlock()
 		delete(e.watch.running, id)
+		delete(e.watch.stops, s.ReuseTerminal)
 		e.watch.next++
 		for _, other := range e.watch.running {
 			if other.Label == s.Label {
@@ -201,6 +207,9 @@ func (e *Engine) pollBlockers(ctx context.Context) {
 	e.watch.Unlock()
 	terminals, err := e.Watcher.Terminals(ctx)
 	if err != nil {
+		e.watch.Lock()
+		e.watch.stops = nil
+		e.watch.Unlock()
 		return
 	}
 	e.assignTerminals(generation, terminals)
@@ -210,25 +219,58 @@ func (e *Engine) pollBlockers(ctx context.Context) {
 		active := len(e.watch.running) > 0 && e.watch.next == generation
 		e.watch.Unlock()
 		if !active {
+			e.watch.Lock()
+			e.watch.stops = nil
+			e.watch.Unlock()
 			return
 		}
 		seen[terminal.ID] = true
 		line := ""
-		if terminal.Status == "waiting_user_answer" || terminal.Status == "processing" {
+		var playing Step
+		e.watch.Lock()
+		for _, step := range e.watch.running {
+			if step.ReuseTerminal == terminal.ID {
+				playing = step
+				break
+			}
+		}
+		e.watch.Unlock()
+		watchStop := playing.stopCancel != nil && e.fallbackOn(playing.Chair) && providerStopStatus(terminal.Status)
+		stopLine := ""
+		if terminal.Status == "waiting_user_answer" || terminal.Status == "processing" || watchStop {
 			screen, err := e.Watcher.Output(ctx, terminal.ID)
 			if err != nil {
+				e.watch.Lock()
+				delete(e.watch.stops, terminal.ID)
+				e.watch.Unlock()
 				continue
 			}
-			line = FindPermissionDialog(screen)
+			if terminal.Status == "waiting_user_answer" || terminal.Status == "processing" {
+				line = FindPermissionDialog(screen)
+			}
+			if watchStop {
+				stopLine = FindProviderStop(screen, firstSet(playing.stopPrompt, playing.Prompt))
+			}
 			if line == "" && terminal.Status == "waiting_user_answer" {
 				line = "waiting for an answer"
 			}
 		}
 		e.watch.Lock()
 		if len(e.watch.running) == 0 || e.watch.next != generation {
+			e.watch.stops = nil
 			e.watch.Unlock()
 			return
 		}
+		if e.watch.stops == nil {
+			e.watch.stops = map[string]string{}
+		}
+		if stopLine != "" && stopLine == e.watch.stops[terminal.ID] {
+			reply, readErr := os.ReadFile(filepath.Join(e.Config.Worktree, playing.ReplyPath))
+			if (readErr == nil && strings.TrimSpace(string(reply)) == "") || errors.Is(readErr, os.ErrNotExist) {
+				playing.stopCancel(&ProviderStop{Chair: playing.Chair, Text: stopLine})
+			}
+		}
+		e.watch.stops[terminal.ID] = stopLine
 		previous, blocked := e.watch.blocked[terminal.ID]
 		if line == "" && blocked {
 			e.reportBlocker("unblocked", previous)
@@ -243,6 +285,11 @@ func (e *Engine) pollBlockers(ctx context.Context) {
 	}
 	e.watch.Lock()
 	defer e.watch.Unlock()
+	for id := range e.watch.stops {
+		if !seen[id] {
+			delete(e.watch.stops, id)
+		}
+	}
 	for id, b := range e.watch.blocked {
 		if !seen[id] {
 			e.reportBlocker("unblocked", b)

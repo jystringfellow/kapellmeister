@@ -23,25 +23,50 @@ import (
 )
 
 type fallbackCAO struct {
-	profileURL string
-	beforeSeat func(cao.Launch)
-	fake       playCAO
-	mu         sync.Mutex
-	blocked    map[string]bool
-	pane       string
-	checked    map[string]int
-	launches   []cao.Launch
-	sessions   map[string]string
-	deleted    []string
-	failPodium bool
+	stopProvider string
+	stopBoot     bool
+	stoppedIDs   map[string]bool
+	profileURL   string
+	beforeSeat   func(cao.Launch)
+	fake         playCAO
+	mu           sync.Mutex
+	blocked      map[string]bool
+	pane         string
+	checked      map[string]int
+	launches     []cao.Launch
+	sessions     map[string]string
+	deleted      []string
+	failPodium   bool
 }
 
 func (f *fallbackCAO) serve(t *testing.T) *httptest.Server {
 	inner := f.fake.serve(t)
 	f.checked = map[string]int{}
 	f.sessions = map[string]string{}
+	f.stoppedIDs = map[string]bool{}
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch {
+		case f.stopProvider != "" && r.Method == "POST" && strings.HasPrefix(r.URL.Path, "/sessions/") && strings.HasSuffix(r.URL.Path, "/terminals"):
+			f.mu.Lock()
+			defer f.mu.Unlock()
+			provider := r.URL.Query().Get("provider")
+			if f.stopBoot && provider == f.stopProvider {
+				http.Error(w, "boot \u001b[31mrefused\u202e", 400)
+				return
+			}
+			id := fmt.Sprintf("mid-%d", len(f.sessions))
+			f.sessions[id] = provider
+			json.NewEncoder(w).Encode(cao.Terminal{ID: id, SessionName: "podium"})
+			return
+		case f.stopProvider != "" && r.Method == "GET" && strings.HasPrefix(r.URL.Path, "/sessions/"):
+			f.mu.Lock()
+			defer f.mu.Unlock()
+			var terminals []cao.Terminal
+			for id := range f.stoppedIDs {
+				terminals = append(terminals, cao.Terminal{ID: id, Status: "idle"})
+			}
+			json.NewEncoder(w).Encode(map[string]any{"terminals": terminals})
+			return
 		case r.Method == "POST" && r.URL.Path == "/sessions":
 			f.mu.Lock()
 			q := r.URL.Query()
@@ -91,6 +116,18 @@ func (f *fallbackCAO) serve(t *testing.T) *httptest.Server {
 					t.Error(err)
 				}
 				json.NewEncoder(w).Encode(cao.StepResponse{TerminalID: req.ReuseTerminalID, Status: "completed"})
+				return
+			}
+			if f.stopProvider != "" && req.Provider == f.stopProvider {
+				id := req.ReuseTerminalID
+				if id == "" {
+					id = "mid-off"
+				}
+				f.mu.Lock()
+				f.stoppedIDs[id] = true
+				f.mu.Unlock()
+				w.WriteHeader(500)
+				json.NewEncoder(w).Encode(map[string]any{"detail": map[string]string{"terminal_id": id, "error": "turn failed"}})
 				return
 			}
 			r.Body = io.NopCloser(bytes.NewReader(body))

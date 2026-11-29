@@ -11,7 +11,19 @@ type TriedAgent struct {
 	Agent  string `json:"agent"`
 	Reason string `json:"reason"`
 }
+type MidRun struct {
+	Step       string   `json:"step"`
+	Round      int      `json:"round,omitempty"`
+	Turn       int      `json:"turn,omitempty"`
+	Request    int      `json:"request,omitempty"`
+	SeatFailed bool     `json:"seat_failed,omitempty"`
+	MemoryLost bool     `json:"memory_lost,omitempty"`
+	Saved      string   `json:"saved,omitempty"`
+	Paths      []string `json:"paths,omitempty"`
+	PathsMore  int      `json:"paths_more,omitempty"`
+}
 type SeatChange struct {
+	Mid             *MidRun      `json:"mid_run,omitempty"`
 	Reply           string       `json:"reply,omitempty"`
 	NativeAgent     string       `json:"native_agent,omitempty"`
 	Address         string       `json:"address"`
@@ -105,6 +117,37 @@ func SeatLines(changes []SeatChange, lost []ProvidersLost) []string {
 	var lines []string
 	for _, c := range changes {
 		line := fmt.Sprintf("%s: %s was BLOCKED (untrusted text from the agent's pane: %s); %s takes the seat", c.Address, c.BlockedAgent, c.Reason, c.SeatedAgent)
+		if c.Mid != nil {
+			m := c.Mid
+			location := m.Step
+			if m.Round > 0 {
+				location += fmt.Sprintf(" round %d", m.Round)
+			}
+			if m.Turn > 0 {
+				location += fmt.Sprintf(" turn %d", m.Turn)
+			}
+			if m.Request > 0 {
+				location += fmt.Sprintf(" request %d", m.Request)
+			}
+			what, reason := "stopped serving", "untrusted text from the agent's pane"
+			if m.SeatFailed {
+				what, reason = "could not be seated", "boot error"
+			}
+			line = fmt.Sprintf("%s: %s (%s) %s at %s (%s: %s); %s (%s) takes the seat", c.Address, c.BlockedAgent, c.BlockedProvider, what, location, reason, c.Reason, c.SeatedAgent, c.SeatedProvider)
+			if m.MemoryLost {
+				line += "; its earlier conversation is lost"
+			}
+			if m.Saved != "" {
+				line += "; partial work saved in " + m.Saved
+				if len(m.Paths) > 0 {
+					paths := strings.Join(m.Paths, ", ")
+					if m.PathsMore > 0 {
+						paths += fmt.Sprintf(" (+%d more)", m.PathsMore)
+					}
+					line += " (" + paths + ")"
+				}
+			}
+		}
 		if c.NativeAgent != "" {
 			line += " (native agent " + c.NativeAgent + ")"
 		}

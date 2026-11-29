@@ -439,3 +439,34 @@ func TestCAOStepperReadsAChairsScreenThroughCAOWithoutTmux(t *testing.T) {
 		srv.Close()
 	}
 }
+
+func TestAChairCanBeSeatedInTheExistingSession(t *testing.T) {
+	var launch cao.Launch
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != "POST" || r.URL.Path != "/sessions/podium/terminals" {
+			t.Errorf("unexpected request %s %s", r.Method, r.URL.Path)
+			http.Error(w, "unexpected", 500)
+			return
+		}
+		q := r.URL.Query()
+		launch = cao.Launch{Provider: q.Get("provider"), Profile: q.Get("agent_profile"), Model: q.Get("model"), WorkingDirectory: q.Get("working_directory")}
+		_, _ = w.Write([]byte(`{"id":"chair","session_name":"podium"}`))
+	}))
+	defer server.Close()
+	stepper := CAOStepper{Client: cao.NewClient(server.URL), Session: "podium"}
+	seat, err := stepper.SeatIn(context.Background(), Chair{Provider: "claude_code", Profile: "agent", Model: "model"}, "/repo")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if seat.TerminalID != "chair" || launch.Provider != "claude_code" || launch.Profile != "agent" || launch.Model != "model" || launch.WorkingDirectory != "/repo" {
+		t.Fatalf("seat=%+v launch=%+v", seat, launch)
+	}
+}
+
+func TestReleasingAnAlreadyDeletedTerminalSucceeds(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { http.NotFound(w, r) }))
+	defer server.Close()
+	if err := (CAOStepper{Client: cao.NewClient(server.URL)}).Release(context.Background(), "gone"); err != nil {
+		t.Fatal(err)
+	}
+}

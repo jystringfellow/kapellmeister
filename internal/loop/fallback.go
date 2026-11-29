@@ -1,0 +1,187 @@
+package loop
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"time"
+)
+
+type ProviderStop struct {
+	Chair        Chair
+	Text         string
+	Detail       string
+	Lines        []string
+	SeatFailed   bool
+	ReleaseError error
+}
+
+func (s *ProviderStop) Error() string {
+	if s.SeatFailed {
+		return "provider could not be seated (boot error: " + s.Text + ")"
+	}
+	return "provider stopped serving (untrusted text from the agent's pane: " + s.Text + ")"
+}
+
+type FallbackPoint struct {
+	Step                 string
+	Round, Turn, Request int
+	MemoryLost           bool
+	Saved                string
+	Paths                []string
+	PathsMore            int
+}
+type SeatFallback struct {
+	On      bool
+	Session string
+	Watched func(string) ([]string, bool)
+	Current func(Chair) Chair
+	Next    func(context.Context, *ProviderStop, FallbackPoint) (Chair, error)
+	Seat    func(context.Context, Chair, string) (Seat, error)
+}
+
+func stopped(err error) *ProviderStop { var stop *ProviderStop; errors.As(err, &stop); return stop }
+func (e *Engine) watched(c Chair) ([]string, bool) {
+	if e.Fallback == nil || e.Fallback.Watched == nil || c.NativeAgent != "" {
+		return nil, false
+	}
+	return e.Fallback.Watched(c.Address)
+}
+func (e *Engine) fallbackOn(c Chair) bool { _, ok := e.watched(c); return ok && e.Fallback.On }
+func (e *Engine) providerFailure(ctx context.Context, s Step, out StepResult, err error) error {
+	var refused replyRefused
+	if err == nil || ctx.Err() != nil || stopped(err) != nil || errors.As(err, &refused) || errors.Is(err, ErrReuseRefused) {
+		return err
+	}
+	later, ok := e.watched(s.Chair)
+	if !ok {
+		return err
+	}
+	if line := e.providerStopLine(ctx, out.TerminalID, firstSet(s.stopPrompt, s.Prompt)); line != "" {
+		if !e.Fallback.On {
+			return fmt.Errorf("%w; %s stopped serving (untrusted text from the agent's pane: %s); also lists %s; seat_fallback is off", err, s.Chair.Address, line, strings.Join(later, ", "))
+		}
+		return &ProviderStop{Chair: s.Chair, Text: line}
+	}
+	return err
+}
+func (e *Engine) seatForTurn(ctx context.Context, s Step) (Seat, error) {
+	for n := 0; ; n++ {
+		seat, err := e.Fallback.Seat(ctx, s.Chair, s.Dir)
+		if err == nil {
+			return seat, nil
+		}
+		if seat.TerminalID != "" {
+			if releaseErr := e.Stepper.Release(context.WithoutCancel(ctx), seat.TerminalID); releaseErr != nil {
+				return seat, fmt.Errorf("%v; ending terminal: %w", err, releaseErr)
+			}
+			seat.TerminalID = ""
+		}
+		if ctx.Err() != nil || !transientSeatFailure(err, e.Fallback.Session) || n >= len(seatRetryBackoff) {
+			return seat, err
+		}
+		timer := time.NewTimer(seatRetryBackoff[n])
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return seat, ctx.Err()
+		case <-timer.C:
+		}
+	}
+}
+func (e *Engine) clearFallbackReply(s Step) error {
+	if s.ReplyPath == "" {
+		return nil
+	}
+	for _, path := range []string{s.ReplyPath, s.ReplyPath + ".refused", s.ReplyPath + ".verdict", strings.TrimSuffix(s.ReplyPath, filepath.Ext(s.ReplyPath)) + ".verdict"} {
+		if err := os.Remove(filepath.Join(e.Config.Worktree, path)); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
+	}
+	return nil
+}
+func (e *Engine) replaceStopped(ctx context.Context, s *Step, err error, p FallbackPoint) error {
+	stop := stopped(err)
+	if stop == nil || !e.fallbackOn(s.Chair) {
+		return err
+	}
+	if stop.ReleaseError != nil {
+		return fmt.Errorf("%v; cut-off terminal could not be ended: %w", stop, stop.ReleaseError)
+	}
+	p.Step, p.Round, p.Turn, p.Request = s.Name, s.Round, s.Turn, s.Request
+	part := firstSet(s.PartName, e.playingScore().StepPart(s.Name))
+	decl, _ := e.playingScore().Part(part)
+	p.MemoryLost = decl.Memory == MemoryResume
+	chair, nextErr := e.Fallback.Next(ctx, stop, p)
+	if nextErr != nil {
+		return nextErr
+	}
+	for _, line := range stop.Lines {
+		e.progress("  seat    %s", line)
+	}
+	s.Chair = chair
+	s.Assignment = Assignment{}
+	s.ReuseTerminal = ""
+	s.fallbackMemory = p.MemoryLost
+	if err := e.clearFallbackReply(*s); err != nil {
+		return err
+	}
+	if s.fallbackLead != "" {
+		s.Prompt = s.fallbackLead + "\n" + s.Prompt
+		s.fallbackLead = ""
+	}
+	e.record(Record{RunID: e.Config.RunID, Step: "fallback", Round: s.Round, Turn: s.Turn, Request: s.Request, Part: part, Chair: &chair, Paths: p.Paths, PathsMore: p.PathsMore, Detail: firstSet(stop.Detail, stop.Error())})
+	return nil
+}
+func (e *Engine) replayStep(ctx context.Context, s Step, editing, commits bool) (StepResult, error) {
+	for {
+		var snapshot *workSnapshot
+		var head headState
+		var err error
+		if editing && e.fallbackOn(s.Chair) {
+			snapshot, err = e.takeSnapshot()
+			if err != nil {
+				return StepResult{}, err
+			}
+			head, err = e.headState()
+			if err != nil {
+				return StepResult{}, err
+			}
+		}
+		out, err := e.step(ctx, s)
+		if stopped(err) == nil || !e.fallbackOn(s.Chair) || ctx.Err() != nil {
+			return out, err
+		}
+		if stopped(err).ReleaseError != nil {
+			return out, fmt.Errorf("%v; cut-off terminal could not be ended: %w", err, stopped(err).ReleaseError)
+		}
+		p := FallbackPoint{}
+		if snapshot != nil {
+			after, inspectErr := e.headState()
+			if inspectErr != nil {
+				return out, inspectErr
+			}
+			if commits && after != head {
+				return out, fmt.Errorf("%v; HEAD moved during the cut-off turn; replaying would need history rewritten", err)
+			}
+			p.Saved, p.Paths, p.PathsMore, inspectErr = e.savePartial(snapshot)
+			if inspectErr != nil {
+				return out, inspectErr
+			}
+		}
+		if nextErr := e.replaceStopped(ctx, &s, err, p); nextErr != nil {
+			return out, nextErr
+		}
+		if snapshot != nil {
+			if restoreErr := e.restoreHead(head); restoreErr != nil {
+				return out, fmt.Errorf("%w; partial work saved in %s", restoreErr, p.Saved)
+			}
+			if restoreErr := e.restoreSnapshot(snapshot); restoreErr != nil {
+				return out, fmt.Errorf("%w; partial work saved in %s", restoreErr, p.Saved)
+			}
+		}
+	}
+}
