@@ -923,8 +923,8 @@ a BLOCKED chair stops the run and the error names its later agents. `km config` 
 banner show `seat fallback on` or `seat fallback off`.
 
 During `km run`, ensemble chairs with later listed agents also fall back when an idle,
-completed, error, or waiting terminal ends with a recognized provider refusal, provided that
-a native chair lists at least one later agent whose provider is not `claude_code`. Refusals include
+completed, error, or waiting terminal ends with a recognized provider refusal; a native chair
+does so only when one of its later agents is not `claude_code`. Refusals include
 exhausted usage, rate-limit retries, credits or budget, or rejected credentials. km reads only
 the last eight non-empty pane lines containing letters or digits, excludes text quoted from
 the brief, and requires the same message on two blocker polls to end a stuck turn early.
