@@ -76,6 +76,7 @@ func auditionCommand(args []string) error {
 	}
 	ensembleName := firstNonEmpty(*name, defaultEnsembleName)
 	fmt.Printf("→ audition %s: %d chair(s)\n", ensembleName, len(members))
+	fmt.Printf("seat fallback %s for km run; audition does not fall back\n", map[bool]string{true: "on", false: "off"}[s.SeatFallback])
 	report, err := ensemble.Audition{Client: client, Ensemble: ensembleName, Worktree: wt, Members: members, Timeout: *timeout, KM: km, Keep: *keep}.Run(ctx)
 	if err != nil {
 		return err

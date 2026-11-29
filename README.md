@@ -918,8 +918,9 @@ a BLOCKED chair stops the run and the error names its later agents. `km config` 
 banner show `seat fallback on` or `seat fallback off`.
 
 Only `km run` substitutes: `km preflight`, `km audition`, `km rehearse`, `km play` and `km tune`
-are unchanged. `[chairs]`, `[ensembles]` and role flags name one agent per chair and do not
-provide fallback lists.
+do not substitute chairs. The audition banner shows the configured run fallback setting and
+states that audition itself does not fall back. `[chairs]`, `[ensembles]` and role flags name
+one agent per chair and do not provide fallback lists.
 
 ### Message replies
 
