@@ -366,7 +366,7 @@ func TestAReplacementLeadReadsEarlierTurnsAndAcceptedRepliesWithoutResettingTheT
 }
 func TestAStoppedRequestReplaysWithTheSameBriefAndClearedReplyUnderItsGuard(t *testing.T) {
 	e, f, s, _ := fallbackEngine(t)
-	e.Score = Score{Parts: []Part{{Name: "lead"}, {Name: "critic"}}, Steps: []ScoreStep{{Name: "draft", Part: "lead", Kind: KindProduce, Calls: []string{"critic"}, Turns: 2, Exits: []Exit{{Name: "done", To: Approved}}}}}
+	e.Score = Score{Parts: []Part{{Name: "lead"}, {Name: "critic"}}, Steps: []ScoreStep{{Name: "draft", Part: "lead", Kind: KindProduce, Calls: []string{"critic"}, Parallel: 1, Turns: 2, Exits: []Exit{{Name: "done", To: Approved}}}}}
 	e.Config.Chairs.Parts = map[string][]Chair{"critic": {s.Chair}, "lead": {{Address: "other", Provider: "good", Profile: "lead"}}}
 	e.Fallback.Watched = func(addr string) ([]string, bool) { return []string{"second"}, addr == s.Chair.Address }
 	var brief, path string

@@ -168,3 +168,44 @@ func TestCommitsIsOnlyAllowedOnCallsStepsThatEditTheWorktree(t *testing.T) {
 		t.Fatalf("missing commits: %s", score.File())
 	}
 }
+
+func TestCallsParallelDefaultsToFourAndIsValidated(t *testing.T) {
+	base := "[[steps]]\nname='lead'\nkind='produce'\npart='lead'\n%s\nnext={done='approved'}\n"
+	for _, tc := range []struct{ keys, want string }{
+		{"calls=['critic']\nturns=2", "parallel = 4"},
+		{"calls=['critic']\nturns=2\nparallel=2", "parallel = 2"},
+		{"calls=['critic']\nturns=2\nparallel=1", "parallel = 1"},
+		{"calls=['critic']\nturns=2\nparallel=0", "parallel must be at least 1"},
+		{"calls=['critic']\nturns=2\nparallel=-1", "parallel must be at least 1"},
+		{"parallel=2", "parallel requires calls"},
+	} {
+		score, err := decodeScore(strings.Replace(base, "%s", tc.keys, 1), "score.toml", "example")
+		if strings.HasPrefix(tc.want, "parallel =") {
+			if err != nil || !strings.Contains(score.File(), tc.want) {
+				t.Errorf("%s: file=%s err=%v", tc.keys, score.File(), err)
+			}
+
+			if err == nil {
+				want := 4
+				if strings.Contains(tc.keys, "parallel=2") {
+					want = 2
+				}
+				if strings.Contains(tc.keys, "parallel=1") {
+					want = 1
+				}
+				if got := score.Outline(false, false).Steps[0].Parallel; got != want {
+					t.Errorf("outline parallel = %d, want %d", got, want)
+				}
+			}
+		} else if err == nil || !strings.Contains(err.Error(), tc.want) {
+			t.Errorf("%s: %v", tc.keys, err)
+		}
+	}
+}
+
+func TestCallsParallelRejectsNonInteger(t *testing.T) {
+	_, err := decodeScore("[[steps]]\nname='lead'\nkind='produce'\npart='lead'\ncalls=['critic']\nturns=2\nparallel='2'\nnext={done='approved'}\n", "score.toml", "example")
+	if err == nil {
+		t.Fatal("accepted non-integer parallel")
+	}
+}

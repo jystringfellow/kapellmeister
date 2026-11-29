@@ -16,7 +16,7 @@ func callsGuardEngine(t *testing.T, requests int) (*Engine, *fakeStepper, *bytes
 	var records bytes.Buffer
 	e.Records = &records
 	e.Score.Parts = append(e.Score.Parts, Part{Name: "critic", Memory: MemoryFresh})
-	e.Score.Steps = []ScoreStep{{Name: "draft", Kind: KindProduce, Part: "drafter", Calls: []string{"critic"}, Turns: 2, Requests: requests, Exits: []Exit{{Name: "done", To: Approved}}}}
+	e.Score.Steps = []ScoreStep{{Name: "draft", Kind: KindProduce, Part: "drafter", Calls: []string{"critic"}, Parallel: 1, Turns: 2, Requests: requests, Exits: []Exit{{Name: "done", To: Approved}}}}
 	e.Config.Chairs.Parts["critic"] = []Chair{scoreChair("critic")}
 	return e, f, &records
 }
@@ -381,5 +381,113 @@ func TestAPlantedReplyIsNotAcceptedFromAChairThatWritesNothing(t *testing.T) {
 	result := run(t, e)
 	if result.Outcome != Approved || nudged != 1 || strings.Count(resumed, "failed:") != 1 {
 		t.Fatalf("result %+v nudged %d prompt %s", result, nudged, resumed)
+	}
+}
+
+func TestCallsBatchRestoresChangesWithoutAttributingAChair(t *testing.T) {
+	for _, kind := range []string{"worktree", "run files"} {
+		t.Run(kind, func(t *testing.T) {
+			e, f, records := callsGuardEngine(t, 2)
+			e.Score.Steps[0].Parallel = 2
+			var resumed string
+			f.actions["draft"] = func(s Step) {
+				switch {
+				case s.Request > 0:
+					if s.Request == 1 {
+						if kind == "worktree" {
+							if err := os.WriteFile(filepath.Join(s.Dir, "private-path"), []byte("x"), 0600); err != nil {
+								t.Error(err)
+							}
+						} else {
+							file, err := os.OpenFile(filepath.Join(s.Dir, e.rel("draft-1.index.md")), os.O_APPEND|os.O_WRONLY, 0600)
+							if err != nil {
+								t.Error(err)
+							} else {
+								_, err = file.WriteString("tampered\n")
+								if err != nil {
+									t.Error(err)
+								}
+								file.Close()
+							}
+						}
+					}
+					f.write(s.ReplyPath, "review")
+				case s.Turn == 1:
+					f.write(s.ReplyPath, "```km-requests\n[{\"part\":\"critic\",\"brief\":\"a\"},{\"part\":\"critic\",\"brief\":\"b\"}]\n```")
+				default:
+					resumed = s.Prompt
+					f.write(s.ReplyPath, "```km-requests\n[]\n```")
+				}
+			}
+			result := run(t, e)
+			if result.Outcome != Approved || len(result.Restores) != 1 || !result.Restores[0].Unattributed || len(result.Restores[0].Chairs) != 2 {
+				t.Fatalf("result %+v", result)
+			}
+			if strings.Count(resumed, "failed: a request in this batch") != 2 || strings.Contains(resumed, "private-path") {
+				t.Fatalf("prompt %s", resumed)
+			}
+			rec := restoreRecords(t, records)
+			if len(rec) != 1 || rec[0].Chair != nil || !strings.Contains(rec[0].Detail, "cannot tell which one") {
+				t.Fatalf("records %+v", rec)
+			}
+			index, err := os.ReadFile(filepath.Join(result.RunDir, "draft-1.index.md"))
+			if err != nil || strings.Contains(string(index), "tampered") || strings.Contains(string(index), "private-path") {
+				t.Fatalf("index %s: %v", index, err)
+			}
+		})
+	}
+}
+
+func TestBatchMovingHeadRestoresItAndRecordsBothRefsWithoutAttribution(t *testing.T) {
+	e, f, records := callsGuardEngine(t, 2)
+	e.Score.Steps[0].Parallel = 2
+	before, err := e.headState()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var progress bytes.Buffer
+	e.Progress = &progress
+	var resumed string
+	f.actions["draft"] = func(s Step) {
+		switch {
+		case s.Request == 1:
+			if err := e.git("checkout", "--detach", before.Commit); err != nil {
+				t.Error(err)
+			}
+			f.write(s.ReplyPath, "reply")
+		case s.Request == 2:
+			f.write(s.ReplyPath, "reply")
+		case s.Turn == 1:
+			f.write(s.ReplyPath, "```km-requests\n[{\"part\":\"critic\",\"brief\":\"a\"},{\"part\":\"critic\",\"brief\":\"b\"}]\n```")
+		default:
+			resumed = s.Prompt
+			f.write(s.ReplyPath, "```km-requests\n[]\n```")
+		}
+	}
+	result := run(t, e)
+	after, err := e.headState()
+	if err != nil || after != before {
+		t.Fatalf("HEAD %+v: %v", after, err)
+	}
+	if result.Outcome != Approved || len(result.Restores) != 1 || !result.Restores[0].Unattributed || len(result.Restores[0].Chairs) != 2 {
+		t.Fatalf("result %+v", result)
+	}
+	index, err := os.ReadFile(filepath.Join(result.RunDir, "draft-1.index.md"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, text := range []string{resumed, string(index)} {
+		if strings.Count(text, "a request in this batch moved HEAD; work restored") != 2 || strings.Contains(text, before.Ref) || strings.Contains(text, before.Commit) {
+			t.Errorf("result text %s", text)
+		}
+	}
+	rec := restoreRecords(t, records)
+	if len(rec) != 1 || rec[0].Chair != nil {
+		t.Fatalf("records %+v", rec)
+	}
+	for _, text := range []string{rec[0].Detail, progress.String()} {
+		if !strings.Contains(text, before.Commit) || !strings.Contains(text, quotedText(before.Ref)) || !strings.Contains(text, "critic-1") || !strings.Contains(text, "critic-2") {
+			t.Errorf("detail %s", text)
+		}
 	}
 }

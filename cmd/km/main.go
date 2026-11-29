@@ -2149,11 +2149,18 @@ func printRestores(w io.Writer, restores []loop.Restore) {
 		if r.PathsMore > 0 {
 			more = fmt.Sprintf(" (+%d more)", r.PathsMore)
 		}
+		if r.Unattributed {
+			outcome = "every request in the batch failed; km cannot tell which chair made the change"
+		}
 		if r.RunFiles {
 			fmt.Fprintf(w, "  restored  %s[%d] %s: %d run files changed (%s)%s, run files restored, %s\n", r.Step, r.Round, strings.Join(r.Chairs, ", "), len(r.Paths)+r.PathsMore, strings.Join(r.Paths, ", "), more, outcome)
 			continue
 		}
 		if r.Outcome == "restore failed" {
+			if r.Unattributed {
+				fmt.Fprintf(w, "  not restored  %s[%d] %s: %d paths changed (%s)%s, km cannot tell which chair made the change; work NOT restored; saved in %s, step failed\n", r.Step, r.Round, strings.Join(r.Chairs, ", "), len(r.Paths)+r.PathsMore, strings.Join(r.Paths, ", "), more, r.Saved)
+				continue
+			}
 			fmt.Fprintf(w, "  not restored  %s[%d] %s: %d paths changed (%s)%s, work NOT restored; saved in %s, step failed\n", r.Step, r.Round, strings.Join(r.Chairs, ", "), len(r.Paths)+r.PathsMore, strings.Join(r.Paths, ", "), more, r.Saved)
 			continue
 		}

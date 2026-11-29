@@ -276,14 +276,15 @@ const (
 )
 
 type Restore struct {
-	Step      string   `json:"step"`
-	Round     int      `json:"round"`
-	Chairs    []string `json:"chairs"`
-	Paths     []string `json:"paths"`
-	PathsMore int      `json:"paths_more,omitempty"`
-	Outcome   string   `json:"outcome"`
-	Saved     string   `json:"saved,omitempty"`
-	RunFiles  bool     `json:"run_files,omitempty"`
+	Unattributed bool     `json:"unattributed,omitempty"`
+	Step         string   `json:"step"`
+	Round        int      `json:"round"`
+	Chairs       []string `json:"chairs"`
+	Paths        []string `json:"paths"`
+	PathsMore    int      `json:"paths_more,omitempty"`
+	Outcome      string   `json:"outcome"`
+	Saved        string   `json:"saved,omitempty"`
+	RunFiles     bool     `json:"run_files,omitempty"`
 }
 
 type VerifyRetry struct {

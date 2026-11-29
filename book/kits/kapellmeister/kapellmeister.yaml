@@ -11,15 +11,15 @@ description: >-
 
 args:
   km:
-    default: "v0.0.1-rc.10"
+    default: "v0.0.1-rc.11"
     pattern: '^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$'
     description: km release tag
   kmSha256Arm64:
-    default: "00e42acc90f38174aef8d49bab986a849fba56ea6e5bacf8c995cfa909d5965d"
+    default: "0069685c4cdae9a79b63058ab1c73623a70566d97b3f10dc1ea66243f06274b4"
     pattern: '^[0-9a-f]{64}$'
     description: SHA-256 of the release's linux_arm64 archive
   kmSha256Amd64:
-    default: "57404d10c6a43b9e972f66d1e1167945376ef4b60d8888bd798e36d8c9804215"
+    default: "0db21a26a01957948c2fbf40044181c547e4c7a1361f8fe669d5fc0a8f9fd756"
     pattern: '^[0-9a-f]{64}$'
     description: SHA-256 of the release's linux_amd64 archive
   cao:
