@@ -931,7 +931,7 @@ and sign-in wording are unverified against a live provider, so km may not recogn
 
 The next agent must be available or a permitted `provider:profile[:model]` entry. km reuses a
 passed preflight, skips providers already blocked in the run, and keeps the replacement in the
-chair for later steps. Tier, timeout and focus stay with the chair. Exhaustion names every
+chair for later steps. The chair's tier, timeout and focus stay with the chair, and a listed agent's own `@tier` pin applies to that agent when it takes the seat. Exhaustion names every
 agent tried and its reason. Native chairs keep their current behavior; later non-native agents
 remain refused. With `seat_fallback` off, mid-run fallback is disabled too, and a recognized
 provider refusal names the pane text and later agents with `seat_fallback is off`.
