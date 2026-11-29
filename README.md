@@ -1013,9 +1013,11 @@ with `chairs = "all"`, `background`, `escalate`, or `sizes`. The lead may edit t
 A worktree-editing `calls` produce step may set `commits = true`. Its lead may commit, and is told
 never to push, pull, merge, stash, amend, rebase, reset, create branches, switch branches, or
 rewrite history in any other way. km enforces one thing: after each lead turn, HEAD is unchanged or
-a descendant of its starting HEAD on the same branch state, or the step fails naming both HEADs.
-The rest of that list is instruction only. km cannot see a push, and a stash, a tag, a merge, or a
-commit made on another branch before switching back all pass the check. Called chairs remain
+a descendant of its starting HEAD on the same branch (or still detached), or the step fails naming
+both HEADs. So an amend, a rebase, a reset to an older commit, or a branch switch left in place
+fails the step, but anything that leaves HEAD where it was or ahead on the same branch is not
+detected: km cannot see a push, and a stash, a tag, a merge, or a commit made on another branch
+before switching back all pass the check. Called chairs remain
 read-only. They receive the lead's current HEAD, a diff command for the lead's commits since the
 previous turn when it made any, and a checkpoint when uncommitted changes remain. Later steps and
 the result count changes from the run's starting base commit. The run leaves commits on the
@@ -3014,7 +3016,7 @@ during the run. The result's `commits` lists commit SHAs from the base to the fi
 If HEAD moves, the result also records `head` and `head_moved: true`, and km prints
 `  HEAD moved: <base short> → <head short> "<subject>" — the run's changes are in that commit`.
 For a score that permits lead commits, the line instead reports the number of commits on the worktree's HEAD and that km pushed nothing.
-A failed run of any score also records `head`, `head_moved`, `commits` and `diff_stat` against the base, and prints the worktree and its diff stat.
+A failed run of any score also records `commits` and `diff_stat` against the base, plus `head` and `head_moved` when HEAD moved, and prints the worktree and its diff stat.
 km leaves the commit and worktree in place; the existing tree check still fails a read-only step
 that moves HEAD.
 

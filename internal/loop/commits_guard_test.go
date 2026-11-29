@@ -163,7 +163,7 @@ func TestCommittingLeadWithNoNewCommitGivesNoEmptyRange(t *testing.T) {
 }
 
 func TestTheCommittingLeadIsForbiddenToMergeOrPull(t *testing.T) {
-	for _, word := range []string{"push", "pull", "merge", "stash", "amend", "rebase", "reset", "create branches", "switch branches"} {
+	for _, word := range []string{"push", "pull", "merge", "stash", "amend", "rebase", "reset", "create branches", "switch branches", "rewrite history in any other way"} {
 		if !strings.Contains(mayCommitLine, word) {
 			t.Errorf("missing %q: %s", word, mayCommitLine)
 		}
