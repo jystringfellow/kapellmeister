@@ -188,3 +188,21 @@ func TestStatusStillShowsTheMaximumUnderTheDefaultScore(t *testing.T) {
 		t.Fatal(out)
 	}
 }
+
+func TestPolicyNamesCalledPartsWithoutInternalPrefix(t *testing.T) {
+	score := loop.Score{Source: "user", Parts: []loop.Part{{Name: "critic"}}, Steps: []loop.ScoreStep{{Name: "draft", Kind: loop.KindProduce, Part: "drafter", Calls: []string{"critic"}}}}
+	p, err := loop.DefaultPolicy().ForScore(score)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out bytes.Buffer
+	printPolicy(&out, &p, score, false)
+	if !strings.Contains(out.String(), "critic medium (small–large)") || strings.Contains(out.String(), "part:critic") {
+		t.Fatal(out.String())
+	}
+}
+func TestUsageShowsScoreShowJSONFlag(t *testing.T) {
+	if !strings.Contains(usage, "km score show [-worktree DIR] [-json] NAME") {
+		t.Fatal(usage)
+	}
+}

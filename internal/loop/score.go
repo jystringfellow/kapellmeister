@@ -29,6 +29,9 @@ const (
 )
 
 type ScoreStep struct {
+	Calls       []string
+	Turns       int
+	Requests    int
 	Chairs      string
 	Reads       []string
 	Sizes       bool
@@ -239,10 +242,12 @@ type ScoreOutline struct {
 }
 
 type StepOutline struct {
-	Name string            `json:"name"`
-	Kind string            `json:"kind"`
-	Part string            `json:"part,omitempty"`
-	Next map[string]string `json:"next,omitempty"`
+	Calls []string          `json:"calls,omitempty"`
+	Turns int               `json:"turns,omitempty"`
+	Name  string            `json:"name"`
+	Kind  string            `json:"kind"`
+	Part  string            `json:"part,omitempty"`
+	Next  map[string]string `json:"next,omitempty"`
 }
 
 func (s Score) Outline(verify, strict bool) ScoreOutline {
@@ -255,7 +260,7 @@ func (s Score) Outline(verify, strict bool) ScoreOutline {
 		for _, exit := range step.Exits {
 			next[exit.Name] = exit.To
 		}
-		out.Steps = append(out.Steps, StepOutline{Name: step.Name, Kind: string(step.Kind), Part: step.Part, Next: next})
+		out.Steps = append(out.Steps, StepOutline{Name: step.Name, Kind: string(step.Kind), Part: step.Part, Next: next, Calls: step.Calls, Turns: step.Turns})
 		if verify && step.Kind == KindProduce && step.Writes != "reply" {
 			out.Steps = append(out.Steps, StepOutline{Name: "verify", Kind: "verify"})
 		}
@@ -324,6 +329,9 @@ func (s Score) EditsWorktree() bool {
 }
 
 func (s Score) PartPolicyKey(part string) string {
+	if s.Called(part) {
+		return "part:" + part
+	}
 	if part == s.Classifier {
 		return "classify"
 	}
@@ -347,4 +355,24 @@ func (s Score) Loops() bool {
 		}
 	}
 	return false
+}
+
+func (s Score) Called(part string) bool {
+	for _, step := range s.Steps {
+		for _, name := range step.Calls {
+			if name == part {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func (s Score) CallsStep() (ScoreStep, bool) {
+	for _, step := range s.Steps {
+		if len(step.Calls) > 0 {
+			return step, true
+		}
+	}
+	return ScoreStep{}, false
 }

@@ -3,6 +3,7 @@ package main
 import (
 	"encoding/json"
 	"os"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -12,6 +13,7 @@ import (
 )
 
 type statusRecord struct {
+	RequestedBy string      `json:"requested_by,omitempty"`
 	ReplySource string      `json:"reply_source,omitempty"`
 	Part        string      `json:"part"`
 	Chair       *loop.Chair `json:"chair"`
@@ -210,6 +212,9 @@ func addStatusData(run *statusRun, recorded reportRun) {
 		for _, step := range run.Score.Steps {
 			steps[step.Name] = step
 			parts[step.Part] = true
+			for _, part := range step.Calls {
+				parts[part] = true
+			}
 		}
 	}
 	var chairs []*statusChair
@@ -287,7 +292,7 @@ func addStatusData(run *statusRun, recorded reportRun) {
 		}
 		name := statusStepName(record.Step)
 		step, exists := steps[name]
-		if !exists || record.Error != "" || strings.HasSuffix(record.Step, "-nudge") {
+		if !exists || record.Error != "" || record.RequestedBy != "" || strings.HasSuffix(record.Step, "-nudge") {
 			continue
 		}
 		if step.Part != "" && record.Chair == nil {
@@ -364,7 +369,7 @@ func addStatusData(run *statusRun, recorded reportRun) {
 				chair.State = "waiting"
 			}
 			for name := range reachable {
-				if steps[name].Part == chair.Part || (!parts[chair.Part] && statusVerdictKind(steps[name].Kind)) {
+				if steps[name].Part == chair.Part || slices.Contains(steps[name].Calls, chair.Part) || (!parts[chair.Part] && statusVerdictKind(steps[name].Kind)) {
 					chair.State = "waiting"
 				}
 			}

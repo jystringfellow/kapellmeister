@@ -68,3 +68,12 @@ func decodePart(text, path string, steps []ScoreStep) (map[string]string, error)
 	}
 	return out, nil
 }
+
+func decodeCalledPart(text, path string) (map[string]string, error) {
+	for _, placeholder := range []string{"{plan}", "{inputs}", "{verify}", "{verification}"} {
+		if strings.Contains(text, placeholder) {
+			return nil, fmt.Errorf("%s: placeholder %s has nothing to fill it", path, placeholder)
+		}
+	}
+	return decodePart(text, path, []ScoreStep{{}})
+}

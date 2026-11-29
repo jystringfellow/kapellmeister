@@ -17,6 +17,9 @@ type scorePartFile struct {
 	Optional     bool    `toml:"optional"`
 }
 type scoreStepFile struct {
+	Calls       *[]string         `toml:"calls"`
+	Turns       *int              `toml:"turns"`
+	Requests    *int              `toml:"requests"`
 	Chairs      *string           `toml:"chairs"`
 	Name        string            `toml:"name"`
 	Kind        StepKind          `toml:"kind"`
@@ -89,7 +92,7 @@ func decodeScoreWithPartText(text, path, name string, ownPartText bool) (Score, 
 			if name, ok := step["name"].(string); ok {
 				subject = "step " + name
 			}
-			if err := scoreKeys(path, subject, step, "name", "kind", "part", "reads", "writes", "chairs", "background", "approve_when", "escalate", "next"); err != nil {
+			if err := scoreKeys(path, subject, step, "name", "kind", "part", "reads", "writes", "chairs", "background", "approve_when", "escalate", "next", "calls", "turns", "requests"); err != nil {
 				return Score{}, err
 			}
 		}
@@ -157,12 +160,59 @@ func decodeScoreWithPartText(text, path, name string, ownPartText bool) (Score, 
 				chairs = ChairsAll
 			}
 		}
+		if step.Calls == nil {
+			if step.Turns != nil || step.Requests != nil {
+				return Score{}, scoreError(path, subject, "turns and requests require calls")
+			}
+		} else {
+			if len(*step.Calls) == 0 {
+				return Score{}, scoreError(path, subject, "calls must not be empty")
+			}
+			if step.Turns == nil || *step.Turns < 2 {
+				return Score{}, scoreError(path, subject, "calls requires turns of at least 2: the last turn plays no requests")
+			}
+			if step.Requests != nil && *step.Requests < 1 {
+				return Score{}, scoreError(path, subject, "requests must be at least 1")
+			}
+			if step.Kind != KindProduce || chairs == ChairsAll || step.Background || step.Escalate {
+				return Score{}, scoreError(path, subject, "calls requires produce without chairs = all, background or escalate")
+			}
+			seen := map[string]bool{}
+			for _, part := range *step.Calls {
+				if !scoreName.MatchString(part) || part == step.Part || part == "classifier" {
+					return Score{}, scoreError(path, subject, "invalid called part %q", part)
+				}
+				if message, ok := ReservedNameMessage(part); ok {
+					return Score{}, scoreError(path, subject, "called part %q: %s", part, message)
+				}
+				if _, ok := DefaultScore().Part(part); ok {
+					return Score{}, scoreError(path, subject, "called part %q is built in", part)
+				}
+				if seen[part] {
+					return Score{}, scoreError(path, subject, "duplicate called part %q", part)
+				}
+				seen[part] = true
+				used[part] = true
+			}
+		}
 		spec := ScoreStep{Chairs: chairs, Name: step.Name, Kind: step.Kind, Part: step.Part, Reads: step.Reads, Writes: writes, Background: step.Background, ApproveWhen: approval, Escalate: step.Escalate}
+		if step.Calls != nil {
+			spec.Calls = *step.Calls
+			spec.Turns = valueOrZero(step.Turns)
+			spec.Requests = valueOrZero(step.Requests)
+		}
 		for _, exit := range sortedKeys(step.Next) {
 			spec.Exits = append(spec.Exits, Exit{exit, step.Next[exit]})
 		}
 		score.Steps = append(score.Steps, spec)
 		used[step.Part] = true
+	}
+	for _, step := range score.Steps {
+		for _, part := range step.Calls {
+			if len(score.StepsOf(part)) != 0 {
+				return Score{}, scoreError(path, "step "+step.Name, "called part %q is played by a step", part)
+			}
+		}
 	}
 	verdict := false
 	backgrounds := 0
@@ -309,6 +359,9 @@ func decodeScoreWithPartText(text, path, name string, ownPartText bool) (Score, 
 			if p.Optional && step.Kind != KindTest && !step.Background {
 				return Score{}, scoreError(path, "part "+name, "optional requires test or background steps")
 			}
+		}
+		if score.Called(name) && (p.Optional || memory != MemoryFresh || p.ResumeTokens != nil || p.ResumeSteps != nil) {
+			return Score{}, scoreError(path, "part "+name, "called parts require fresh memory and cannot be optional or set resume limits")
 		}
 		part := Part{Name: name, Memory: memory, Optional: p.Optional}
 		if p.From != nil {

@@ -106,3 +106,11 @@ func TestReportCountsRunsWhereVerifyPassedOnlyAfterARetryUnderItsOwnNameApartFro
 		t.Fatal(out)
 	}
 }
+
+func TestRequestFailureRestoreIsPrintedAsRequestFailed(t *testing.T) {
+	var out bytes.Buffer
+	printRestores(&out, []loop.Restore{{Step: "draft", Round: 1, Chairs: []string{"critic-1 p:x"}, Paths: []string{"stray"}, Outcome: "request failed"}})
+	if !strings.Contains(out.String(), "work restored, request failed") {
+		t.Fatal(out.String())
+	}
+}

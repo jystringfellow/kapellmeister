@@ -41,6 +41,16 @@ func (s Score) File() string {
 	}
 	for _, step := range s.Steps {
 		fmt.Fprintf(&out, "\n[[steps]]\nname = %q\nkind = %q\npart = %q\n", step.Name, step.Kind, step.Part)
+		if len(step.Calls) > 0 {
+			parts := make([]string, len(step.Calls))
+			for i, part := range step.Calls {
+				parts[i] = strconv.Quote(part)
+			}
+			fmt.Fprintf(&out, "calls = [%s]\nturns = %d\n", strings.Join(parts, ", "), step.Turns)
+			if step.Requests > 0 {
+				fmt.Fprintf(&out, "requests = %d\n", step.Requests)
+			}
+		}
 		if len(step.Reads) > 0 {
 			reads := make([]string, len(step.Reads))
 			for i, read := range step.Reads {

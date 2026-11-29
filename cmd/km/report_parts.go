@@ -9,6 +9,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -248,6 +249,11 @@ func (run *reportPartRun) workPart(part string) string {
 			return "implementer"
 		}
 		return part
+	}
+	for _, step := range run.outline.Steps {
+		if slices.Contains(step.Calls, part) {
+			return ""
+		}
 	}
 	kinds := run.partKinds[part]
 	available := map[string]bool{}

@@ -164,7 +164,7 @@ func (e *Engine) loadLessons() {
 	score := e.playingScore()
 	for group := 0; group < 3; group++ {
 		for _, part := range score.Parts {
-			priority, review := 0, false
+			priority, review := 0, score.Called(part.Name)
 			for _, step := range score.StepsOf(part.Name) {
 				review = review || step.Kind == KindReview || step.Chairs == ChairsAll
 			}

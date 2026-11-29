@@ -69,6 +69,9 @@ func playCommand(args []string) error {
 	if err != nil {
 		return err
 	}
+	if err := refuseStandingCalls(s.Score.Score); err != nil {
+		return err
+	}
 	chairs, err := standing.RebuildChairsFor(s.Score.Score)
 	if err != nil {
 		if !errors.Is(err, ensemble.ErrNoRecordedBinding) {
@@ -169,4 +172,11 @@ func reseatHints(session string, addresses []string) string {
 
 func unpinnedError(session string, chairs []string) error {
 	return fmt.Errorf("chair(s) %s in session %s have no pinned agent definitions; take it down with km ensemble down %s and km rehearse again", strings.Join(chairs, ", "), session, session)
+}
+
+func refuseStandingCalls(score loop.Score) error {
+	if step, ok := score.CallsStep(); ok {
+		return fmt.Errorf("score %s: step %s has calls; standing ensembles do not play calls yet", score.Name, step.Name)
+	}
+	return nil
 }

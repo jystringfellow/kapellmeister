@@ -52,7 +52,7 @@ const usage = `usage:
   km preflight -worktree DIR [-agents LIST] [-tier T]       check each agent starts and answers
   km profiles install [-cao URL] [-replace] [AGENT ...]       install embedded base chair profiles
   km mcp                                                    serve run tools over MCP stdio
-  km score show [-worktree DIR] NAME                        print a score and built-in part texts
+  km score show [-worktree DIR] [-json] NAME                print a score and built-in part texts
   km version                                                print the version
   km config [-worktree DIR]                                  show the effective settings and the files they come from`
 
@@ -1000,6 +1000,11 @@ func printPolicy(w io.Writer, p *loop.Policy, score loop.Score, classifierSeated
 				keys = append(keys, key)
 			}
 		}
+		for _, part := range score.Parts {
+			if score.Called(part.Name) {
+				keys = append(keys, score.PartPolicyKey(part.Name))
+			}
+		}
 		if classifierSeated && !slices.Contains(keys, "classify") {
 			keys = append(keys, "classify")
 		}
@@ -1007,10 +1012,11 @@ func printPolicy(w io.Writer, p *loop.Policy, score loop.Score, classifierSeated
 	var steps []string
 	for _, key := range keys {
 		s := p.Steps[key]
+		name := strings.TrimPrefix(key, "part:")
 		if s.Min == s.Max {
-			steps = append(steps, key+" "+s.Tier)
+			steps = append(steps, name+" "+s.Tier)
 		} else {
-			steps = append(steps, fmt.Sprintf("%s %s (%s–%s)", key, s.Tier, s.Min, s.Max))
+			steps = append(steps, fmt.Sprintf("%s %s (%s–%s)", name, s.Tier, s.Min, s.Max))
 		}
 	}
 	fmt.Fprintf(w, "tiers  %s\n", strings.Join(steps, ", "))
@@ -1061,6 +1067,16 @@ func stepChairs(s loop.Chairs, scores ...loop.Score) map[string][]loop.Chair {
 			for _, chair := range s.Of(spec.Part) {
 				if chair.Provider != "" {
 					steps[score.PolicyKey(spec.Name)] = append(steps[score.PolicyKey(spec.Name)], chair)
+				}
+			}
+		}
+		for _, part := range score.Parts {
+			if score.Called(part.Name) {
+				for _, chair := range s.Of(part.Name) {
+					if chair.Provider != "" {
+						key := score.PartPolicyKey(part.Name)
+						steps[key] = append(steps[key], chair)
+					}
 				}
 			}
 		}
@@ -1911,7 +1927,7 @@ func prepareScratch(stateDir, runID string) (string, error) {
 func printOutcome(w io.Writer, s ensembleSummary) {
 	line := fmt.Sprintf("%s after %d round(s) in %s", s.Outcome, s.Rounds, (time.Duration(s.DurationMS) * time.Millisecond).Round(time.Second))
 	if s.Reason != "" {
-		line += ": " + s.Reason
+		line += ": " + plain(s.Reason)
 	}
 	fmt.Fprintln(w, "\n"+line)
 	if len(s.MeasurementsNotRun) > 0 {
@@ -2056,6 +2072,9 @@ func hideFlags(fs *flag.FlagSet, names ...string) {
 func printRestores(w io.Writer, restores []loop.Restore) {
 	for _, r := range restores {
 		outcome := "step retried"
+		if r.Outcome == "request failed" {
+			outcome = "request failed"
+		}
 		if r.Outcome == "failed" {
 			outcome = "step failed without retry"
 			for _, prior := range restores {
@@ -2068,6 +2087,14 @@ func printRestores(w io.Writer, restores []loop.Restore) {
 		more := ""
 		if r.PathsMore > 0 {
 			more = fmt.Sprintf(" (+%d more)", r.PathsMore)
+		}
+		if r.RunFiles {
+			fmt.Fprintf(w, "  restored  %s[%d] %s: %d run files changed (%s)%s, run files restored, %s\n", r.Step, r.Round, strings.Join(r.Chairs, ", "), len(r.Paths)+r.PathsMore, strings.Join(r.Paths, ", "), more, outcome)
+			continue
+		}
+		if r.Outcome == "restore failed" {
+			fmt.Fprintf(w, "  not restored  %s[%d] %s: %d paths changed (%s)%s, work NOT restored; saved in %s, step failed\n", r.Step, r.Round, strings.Join(r.Chairs, ", "), len(r.Paths)+r.PathsMore, strings.Join(r.Paths, ", "), more, r.Saved)
+			continue
 		}
 		fmt.Fprintf(w, "  restored  %s[%d] %s: %d paths changed (%s)%s, work restored, %s\n", r.Step, r.Round, strings.Join(r.Chairs, ", "), len(r.Paths)+r.PathsMore, strings.Join(r.Paths, ", "), more, outcome)
 	}
