@@ -28,7 +28,17 @@ const (
 	ChairsAll   = "all"
 )
 
+const DefaultParallel = 4
+
+func (s ScoreStep) parallel() int {
+	if s.Parallel == 0 {
+		return DefaultParallel
+	}
+	return s.Parallel
+}
+
 type ScoreStep struct {
+	Parallel    int
 	Commits     bool
 	Calls       []string
 	Turns       int
@@ -243,13 +253,14 @@ type ScoreOutline struct {
 }
 
 type StepOutline struct {
-	Commits bool              `json:"commits,omitempty"`
-	Calls   []string          `json:"calls,omitempty"`
-	Turns   int               `json:"turns,omitempty"`
-	Name    string            `json:"name"`
-	Kind    string            `json:"kind"`
-	Part    string            `json:"part,omitempty"`
-	Next    map[string]string `json:"next,omitempty"`
+	Parallel int               `json:"parallel,omitempty"`
+	Commits  bool              `json:"commits,omitempty"`
+	Calls    []string          `json:"calls,omitempty"`
+	Turns    int               `json:"turns,omitempty"`
+	Name     string            `json:"name"`
+	Kind     string            `json:"kind"`
+	Part     string            `json:"part,omitempty"`
+	Next     map[string]string `json:"next,omitempty"`
 }
 
 func (s Score) Outline(verify, strict bool) ScoreOutline {
@@ -262,7 +273,11 @@ func (s Score) Outline(verify, strict bool) ScoreOutline {
 		for _, exit := range step.Exits {
 			next[exit.Name] = exit.To
 		}
-		out.Steps = append(out.Steps, StepOutline{Name: step.Name, Kind: string(step.Kind), Part: step.Part, Next: next, Calls: step.Calls, Turns: step.Turns, Commits: step.Commits})
+		parallel := 0
+		if len(step.Calls) > 0 {
+			parallel = step.parallel()
+		}
+		out.Steps = append(out.Steps, StepOutline{Parallel: parallel, Name: step.Name, Kind: string(step.Kind), Part: step.Part, Next: next, Calls: step.Calls, Turns: step.Turns, Commits: step.Commits})
 		if verify && step.Kind == KindProduce && step.Writes != "reply" {
 			out.Steps = append(out.Steps, StepOutline{Name: "verify", Kind: "verify"})
 		}

@@ -172,7 +172,11 @@ func callsContract(spec ScoreStep, chairs map[string]int, turn int, message bool
 		noun = "request"
 	}
 	fmt.Fprintf(&out, "Turns left including this one: %d. At most %d %s in one turn.\n", spec.Turns-turn+1, limit, noun)
-	out.WriteString("km plays requests one at a time; none is told another's reply, so dependent work goes in a later turn. Called chairs only reply and never edit the worktree. A request that edits or commits is undone and fails. Requests in any other form are not played.\n")
+	if spec.parallel() == 1 {
+		out.WriteString("km plays requests one at a time; none is told another's reply, so dependent work goes in a later turn. Called chairs only reply and never edit the worktree. A request that edits or commits is undone and fails. Requests in any other form are not played.\n")
+	} else {
+		fmt.Fprintf(&out, "km plays up to %d requests at once, each chair playing one at a time; none is told another's reply, so dependent work goes in a later turn. Called chairs only reply and never edit the worktree. A request that edits or commits is undone and fails. When a turn has more than one request, km cannot tell which one made a change, so a change to the worktree, HEAD or km's run files is undone and fails every request of that turn. Requests in any other form are not played.\n", spec.parallel())
+	}
 	if turn == spec.Turns {
 		out.WriteString("On this last turn no further requests will be played; finish and end with exactly one km-requests fenced block holding [], followed only by whitespace.\n")
 	} else {
@@ -303,6 +307,7 @@ func (e *Engine) playCalls(ctx context.Context, spec ScoreStep, round int, chair
 			previous = cp
 		}
 		steps := make([]Step, 0, len(requests))
+		keys := make([]string, 0, len(requests))
 		lines := make([]string, len(requests))
 		for i, request := range requests {
 			base := fmt.Sprintf("%s.turn-%d.request-%d%s", spec.Name, turn, i+1, suffix)
@@ -317,7 +322,13 @@ func (e *Engine) playCalls(ctx context.Context, spec ScoreStep, round int, chair
 				continue
 			}
 			available := e.Config.Chairs.Of(request.Part)
-			called := available[cursors[request.Part]%len(available)]
+			chairIndex := cursors[request.Part] % len(available)
+			called := available[chairIndex]
+			key := "address:" + called.Address
+			if called.Address == "" {
+				key = fmt.Sprintf("part:%s:%d", request.Part, chairIndex)
+			}
+			keys = append(keys, key)
 			cursors[request.Part]++
 			prompt, err := e.requestBrief(request.Part, called, request.Brief, replyPath, cp.Line)
 			if err != nil {
@@ -339,52 +350,60 @@ func (e *Engine) playCalls(ctx context.Context, spec ScoreStep, round int, chair
 				return "", headErr
 			}
 			results = "Replies from the previous turn:\n"
-			for i, step := range steps {
-				if err := ctx.Err(); err != nil {
-					return "", err
+			if spec.parallel() > 1 {
+				var batchErr error
+				results, kept, batchErr = e.playCallBatch(ctx, spec, steps, keys, lines, kept, runDir, snapshot, head, appendIndex, &indexErr)
+				if batchErr != nil {
+					return "", batchErr
 				}
-				appendIndex(lines[i])
-				if indexErr != nil {
-					return "", indexErr
-				}
-				if err := e.clearRunPath(step.ReplyPath); err != nil {
-					return "", err
-				}
-				files, err := e.readRunFiles(kept)
-				if err != nil {
-					return "", fmt.Errorf("read km's run files before request %d: %w", step.Request, err)
-				}
-				_, reqErr := e.step(ctx, step)
-				reqErr, err = e.guardRequest(snapshot, head, step, reqErr)
-				if err != nil {
-					return "", err
-				}
-				if info, err := os.Lstat(runDir); err != nil || !info.IsDir() {
-					return "", e.recordRunDirectoryLost(step)
-				}
-				changed, err := e.restoreRunFiles(files)
-				if err != nil {
-					return "", fmt.Errorf("request %d by %s changed km's run files: %w", step.Request, requestChair(step), err)
-				}
-				if len(changed) > 0 {
-					reqErr = e.recordRunFilesRestore(step, changed)
-				} else if reqErr == nil {
-					kept = append(kept, step.ReplyPath)
-				}
-				line := fmt.Sprintf("turn=%d request=%d part=%s chair=%s", step.Turn, step.Request, step.PartName, firstSet(step.Chair.Address, step.Chair.String()))
-				if reqErr != nil {
-					line += " failed=" + cleanText(cancellationReason(ctx, reqErr))
-					results += fmt.Sprintf("%s %s failed: %s\n", step.PartName, firstSet(step.Chair.Address, step.Chair.String()), cleanText(reqErr.Error()))
-				} else {
-					line += " reply=" + step.ReplyPath
-					results += fmt.Sprintf("%s %s reply: %s\n", step.PartName, firstSet(step.Chair.Address, step.Chair.String()), step.ReplyPath)
-				}
-				appendIndex(line)
-				if indexErr != nil {
-					return "", indexErr
-				}
-				if err := ctx.Err(); err != nil {
-					return "", err
+			} else {
+				for i, step := range steps {
+					if err := ctx.Err(); err != nil {
+						return "", err
+					}
+					appendIndex(lines[i])
+					if indexErr != nil {
+						return "", indexErr
+					}
+					if err := e.clearRunPath(step.ReplyPath); err != nil {
+						return "", err
+					}
+					files, err := e.readRunFiles(kept)
+					if err != nil {
+						return "", fmt.Errorf("read km's run files before request %d: %w", step.Request, err)
+					}
+					_, reqErr := e.step(ctx, step)
+					reqErr, err = e.guardRequest(snapshot, head, step, reqErr)
+					if err != nil {
+						return "", err
+					}
+					if info, err := os.Lstat(runDir); err != nil || !info.IsDir() {
+						return "", e.recordRunDirectoryLost(step)
+					}
+					changed, err := e.restoreRunFiles(files)
+					if err != nil {
+						return "", fmt.Errorf("request %d by %s changed km's run files: %w", step.Request, requestChair(step), err)
+					}
+					if len(changed) > 0 {
+						reqErr = e.recordRunFilesRestore(step, changed)
+					} else if reqErr == nil {
+						kept = append(kept, step.ReplyPath)
+					}
+					line := fmt.Sprintf("turn=%d request=%d part=%s chair=%s", step.Turn, step.Request, step.PartName, firstSet(step.Chair.Address, step.Chair.String()))
+					if reqErr != nil {
+						line += " failed=" + cleanText(cancellationReason(ctx, reqErr))
+						results += fmt.Sprintf("%s %s failed: %s\n", step.PartName, firstSet(step.Chair.Address, step.Chair.String()), cleanText(reqErr.Error()))
+					} else {
+						line += " reply=" + step.ReplyPath
+						results += fmt.Sprintf("%s %s reply: %s\n", step.PartName, firstSet(step.Chair.Address, step.Chair.String()), step.ReplyPath)
+					}
+					appendIndex(line)
+					if indexErr != nil {
+						return "", indexErr
+					}
+					if err := ctx.Err(); err != nil {
+						return "", err
+					}
 				}
 			}
 		}
@@ -447,12 +466,12 @@ func (e *Engine) checkLeadHead(spec ScoreStep, round, turn int, before headState
 	e.record(Record{RunID: e.Config.RunID, Step: spec.Name, Round: round, Turn: turn, Error: err.Error()})
 	return err
 }
-func (e *Engine) guardRequest(snapshot *workSnapshot, before headState, step Step, reqErr error) (error, error) {
+func (e *Engine) restoreRequestChanges(snapshot *workSnapshot, before headState) (headState, []string, int, bool, error) {
 	after, headErr := e.headState()
 	state, stateErr := e.treeState()
 	tree, treeErr := e.currentSnapshotTree(snapshot)
 	if headErr == nil && stateErr == nil && treeErr == nil && after == before && state == snapshot.State && tree == snapshot.Tree {
-		return reqErr, nil
+		return after, nil, 0, false, nil
 	}
 	paths, more := []string{"(paths unavailable)"}, 0
 	if treeErr == nil {
@@ -464,13 +483,6 @@ func (e *Engine) guardRequest(snapshot *workSnapshot, before headState, step Ste
 			paths = []string{"(HEAD only)"}
 		}
 	}
-	chair := step.Chair
-	who := requestChair(step)
-	change := "changed the worktree"
-	if after != before {
-		change = fmt.Sprintf("moved HEAD from %s (%s) to %s (%s)", before.Commit, quotedText(before.Ref), after.Commit, quotedText(after.Ref))
-	}
-	restore := Record{RunID: e.Config.RunID, Step: "restore", Round: step.Round, Turn: step.Turn, Request: step.Request, RequestedBy: step.RequestedBy, ChairName: step.ChairName, Chair: &chair, Paths: paths, PathsMore: more, TreeChanged: true, Error: "worktree modified"}
 	restoreErr := e.restoreHead(before)
 	if restoreErr != nil {
 		e.keepSnapshot = true
@@ -478,6 +490,21 @@ func (e *Engine) guardRequest(snapshot *workSnapshot, before headState, step Ste
 	} else {
 		restoreErr = e.restoreSnapshot(snapshot)
 	}
+	return after, paths, more, true, restoreErr
+}
+
+func (e *Engine) guardRequest(snapshot *workSnapshot, before headState, step Step, reqErr error) (error, error) {
+	after, paths, more, changed, restoreErr := e.restoreRequestChanges(snapshot, before)
+	if !changed {
+		return reqErr, nil
+	}
+	chair := step.Chair
+	who := requestChair(step)
+	change := "changed the worktree"
+	if after != before {
+		change = fmt.Sprintf("moved HEAD from %s (%s) to %s (%s)", before.Commit, quotedText(before.Ref), after.Commit, quotedText(after.Ref))
+	}
+	restore := Record{RunID: e.Config.RunID, Step: "restore", Round: step.Round, Turn: step.Turn, Request: step.Request, RequestedBy: step.RequestedBy, ChairName: step.ChairName, Chair: &chair, Paths: paths, PathsMore: more, TreeChanged: true, Error: "worktree modified"}
 	if restoreErr != nil {
 		e.restores = append(e.restores, Restore{Step: step.Name, Round: step.Round, Chairs: []string{who}, Paths: paths, PathsMore: more, Outcome: "restore failed", Saved: snapshot.Dir})
 		restore.Detail = who + ": " + change + "; work not restored; saved in " + snapshot.Dir + "; step failed"

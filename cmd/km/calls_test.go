@@ -164,8 +164,12 @@ func TestScoreShowJSONIncludesCallsAndTurns(t *testing.T) {
 	if err := json.Unmarshal(out.Bytes(), &outline); err != nil {
 		t.Fatal(err)
 	}
-	if len(outline.Steps) != 1 || outline.Steps[0].Turns != 2 || len(outline.Steps[0].Calls) != 1 {
+	if len(outline.Steps) != 1 || outline.Steps[0].Turns != 2 || outline.Steps[0].Parallel != 4 || len(outline.Steps[0].Calls) != 1 {
 		t.Fatalf("outline = %+v", outline)
+	}
+	out.Reset()
+	if err := scoreCommand([]string{"show", "sample"}, &out, &stderr); err != nil || !strings.Contains(out.String(), "parallel = 4") {
+		t.Fatalf("score = %s: %v", out.String(), err)
 	}
 }
 

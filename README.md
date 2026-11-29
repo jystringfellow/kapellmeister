@@ -996,6 +996,7 @@ part = "lead"
 calls = ["researcher", "critic"]
 turns = 20
 requests = 4
+parallel = 4
 next = { done = "approved" }
 ```
 
@@ -1007,7 +1008,10 @@ or `{plan}`, `{inputs}`, `{verify}`, or `{verification}`. Called parts use the m
 pins between small and large. `turns` is required and at least two. `turns` counts lead turns, and
 the last one plays no requests, so a step allows at most `turns - 1` rounds of requests. `requests` is optional and at
 least one; its default is the number of seated chairs across called parts. `calls` cannot be used
-with `chairs = "all"`, `background`, `escalate`, or `sizes`. The lead may edit the worktree or use
+with `chairs = "all"`, `background`, `escalate`, or `sizes`. `parallel` is the most requests of one
+turn that play at once: an integer of at least one, valid only with `calls`. It defaults to 4,
+because a lead usually asks for 2 to 4 requests per turn and the limit bounds how many agent
+terminals run at once; `parallel = 1` plays them one at a time. The lead may edit the worktree or use
 `writes = "reply"`; it may not commit or switch branches, and the step fails if it does, unless the score opts the lead into commits as described below. Its last turn's reply is handed to later steps.
 
 A worktree-editing `calls` produce step may set `commits = true`. Its lead may commit, and is told
@@ -1026,8 +1030,8 @@ banner say so, and `km ensemble check -json` lists it under `notes`. A follow-up
 `-worktree` uses its current HEAD as its base, so `-score review` sees only changes since that
 commit.
 
-Each turn's brief lists the allowed parts and chair counts, turns left, request limit, and the
-rule that requests play one at a time and dependent work must wait for a later turn. The lead ends its reply with exactly one block, followed only by whitespace:
+Each turn's brief lists the allowed parts and chair counts, turns left, request and
+parallel limits, and the rule that dependent work must wait for a later turn. The lead ends its reply with exactly one block, followed only by whitespace:
 
 ````markdown
 ```km-requests
@@ -1047,8 +1051,33 @@ a lead asks a person stay in its reply file while the run goes on.
 Before a request turn km checkpoints the worktree and tells each called chair the checkpoint and
 how to run `git diff` against the preceding checkpoint. For an editing lead, km marks new files
 intent-to-add at checkpoints. Request briefs are quoted without substitution; requests in a turn
-run one at a time, on fresh terminals, round robin over each part's chairs. A failed request is
-listed to the lead; if a chair edits, commits or switches branches, its request fails and km restores the worktree, index and HEAD. The lead is told only that the request changed the worktree or moved HEAD; the paths and refs are in the `restore` record. If the restore fails, the step fails naming the chair. km also keeps its own run files for the step (the index, briefs, lead turn files and accepted replies); a request that changes, replaces or removes one fails with "changed km's run files; restored", and km writes its copy back with its mode. If a request removes or replaces the run directory itself, the step fails naming the chair and nothing is restored. Before each lead turn and each request km removes whatever is at its reply path, so a file left there earlier is never read as a reply. These guards catch a chair's mistakes and keep km's own reports true; chairs are ordinary agents that can write anywhere on the machine, so the guards are not a security boundary against a hostile chair. km does not guard ignored files, git config, stashes, or refs other than HEAD: every worktree of a repository shares its refs, so km cannot tell a chair's change from another worktree's and must not undo it. The run directory holds
+run on fresh terminals, round robin over each part's chairs. Up to `parallel` requests run at once;
+each chair handles one at a time, and chairs sharing an address count as one. A later request on a
+free chair can overtake one waiting for its chair. Replies and index completion lines are presented
+in request order, and one failure does not lose other replies. With `parallel` above 1, progress
+shows when a turn's requests start and each one's chair, outcome and duration, and the index's
+completion lines carry each duration. With two or more requests and `parallel` above 1, km cannot tell which chair changed the
+worktree, HEAD or run files: it restores the work, names all chairs and fails every request in the
+batch. Set `parallel = 1` for exact attribution. Replies are kept only after their batch passes, so
+km cannot detect one request overwriting or planting another reply in the same batch. Before listing
+successful replies or keeping them, km checks they are still regular files; a missing reply or one
+replaced by a directory or symlink is reported as failed, and other replies and later turns continue.
+
+With `parallel = 1` or a single-request turn, an edit, commit or branch switch fails that request,
+and km restores the worktree, index and HEAD. The lead is told only that the worktree changed or
+HEAD moved; paths and refs are in the `restore` record. km also keeps its own run files for the
+step (the index, briefs, lead turn files and accepted replies); changes, replacements or removals
+are undone with the saved mode. The lead gets "changed km's run files; restored" for a single
+request, or the batch failure described above. If restoration fails or the run directory itself is
+removed or replaced, the step fails naming the single chair or all batch chairs; a lost run
+directory cannot be restored.
+
+Before each lead turn and each request km removes whatever is at its reply path, so a file left
+there earlier is never read as a reply. These guards catch a chair's mistakes and keep km's own
+reports true; chairs are ordinary agents that can write anywhere on the machine, so the guards
+are not a security boundary against a hostile chair. km does not guard ignored files, git config,
+stashes, or refs other than HEAD: every worktree of a repository shares its refs, so km cannot tell
+a chair's change from another worktree's and must not undo it. The run directory holds
 `STEP.turn-T[-ROUND].md`, `STEP.turn-T.request-I[-ROUND].brief.md`, corresponding request reply
 files, and `STEP[-ROUND].index.md`. The index records each request's chair and brief at dispatch, then its reply or failure at completion; a request refused on the last turn gets a single line with no chair. The next prompt names the index and only the previous turn's results. `km play` does not play calls
 yet; `km tune` uses its own fixed loop.
@@ -1278,7 +1307,7 @@ when usage is unmeasured. Both limits are refused on a fresh part and on values 
 is set in the default score.
 
 Each step accepts `name`, `kind`, `part`, `reads`, `writes`, `background`,
-`approve_when`, `escalate`, `chairs`, `calls`, `turns`, `requests`, `commits` and `next`. Reads name steps whose newest reply files are
+`approve_when`, `escalate`, `chairs`, `calls`, `turns`, `requests`, `parallel`, `commits` and `next`. Reads name steps whose newest reply files are
 handed over.
 Writes may be `"reply"` on produce steps; otherwise a produce step may change the worktree and
 is followed by verify. Approval policy is `any`, `all` or `always`, only on review steps; an
@@ -2898,13 +2927,13 @@ and `escalate` records for each decision. Calls also record `request-refused` an
 `classify-test`, `verdict-test` and any `left-running` records; both tester steps use the `test` tier. With several reviewers,
 their review, nudge, classification and verdict records include `chair_name` (`reviewer-1`, `reviewer-2`, etc.).
 Lead turns and requests carry `turn`; request records also carry `requested_by` and `request`,
-and attribute usage to the called part. Requests play one at a time.
+and attribute usage to the called part. Requests may play concurrently.
 A worktree recovery adds a `restore` record naming the chair or group, up to ten changed
 paths with a remaining count, and whether the work was restored. Retried step records have
 `retry: 1`. Progress names the changes and announces the restoration and retry.
 `result.json` keeps a `restores` list with the step, round, chairs, paths and outcome
 (`retried`, `failed`, `request failed` or `restore failed`); foreground summaries and `km wait` show the restoration and retry.
-A run-files restore carries `run_files: true`. A `restore failed` entry also names the directory holding the saved work in `saved`; it is printed as
+A run-files restore carries `run_files: true`; a batch restore carries `unattributed: true`. A `restore failed` entry also names the directory holding the saved work in `saved`; it is printed as
 work NOT restored and is left out of the report's `restored` count.
 A signal adds an `interrupted` record naming the signal. A signalled test step after gate approval
 also adds `unverified`, recording that the tester did not finish and the gate's approval stands
