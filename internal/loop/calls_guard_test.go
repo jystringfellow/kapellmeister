@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -393,10 +394,21 @@ func TestCallsBatchRestoresChangesWithoutAttributingAChair(t *testing.T) {
 		t.Run(kind, func(t *testing.T) {
 			e, f, records := callsGuardEngine(t, 2)
 			e.Score.Steps[0].Parallel = 2
+			e.Config.Chairs.Parts["critic"] = []Chair{{Address: "review.one@test"}, {Address: "review.two@test"}}
+			var arrived atomic.Int32
+			bothInFlight := make(chan struct{})
 			var resumed string
 			f.actions["draft"] = func(s Step) {
 				switch {
 				case s.Request > 0:
+					if arrived.Add(1) == 2 {
+						close(bothInFlight)
+					}
+					select {
+					case <-bothInFlight:
+					case <-time.After(30 * time.Second):
+						t.Error("both requests did not play together")
+					}
 					if s.Request == 1 {
 						if kind == "worktree" {
 							if err := os.WriteFile(filepath.Join(s.Dir, "private-path"), []byte("x"), 0600); err != nil {

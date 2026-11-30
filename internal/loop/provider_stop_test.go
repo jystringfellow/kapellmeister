@@ -95,9 +95,9 @@ func TestAProviderStopIsReadOnlyFromAnEligibleTerminalStatus(t *testing.T) {
 		t.Run(tc.status, func(t *testing.T) {
 			w := &fakeWatcher{terminals: []WatchedTerminal{{ID: "t", Status: tc.status}}, screens: map[string]string{"t": "Usage limit reached"}}
 			e := &Engine{Watcher: w}
-			got := e.providerStopLine(context.Background(), "t", "")
-			if (got != "") != tc.match {
-				t.Fatalf("status=%q got=%q", tc.status, got)
+			got, err := e.providerStopLine(context.Background(), "t", "")
+			if err != nil || (got != "") != tc.match {
+				t.Fatalf("status=%q got=%q err=%v", tc.status, got, err)
 			}
 			if !tc.match && len(w.reads) != 0 {
 				t.Fatalf("screen read for %q", tc.status)
@@ -105,7 +105,7 @@ func TestAProviderStopIsReadOnlyFromAnEligibleTerminalStatus(t *testing.T) {
 		})
 	}
 	w := &fakeWatcher{screens: map[string]string{"t": "Usage limit reached"}}
-	if got := (&Engine{Watcher: w}).providerStopLine(context.Background(), "t", ""); got != "" {
-		t.Fatalf("unlisted terminal matched: %q", got)
+	if got, err := (&Engine{Watcher: w}).providerStopLine(context.Background(), "t", ""); got != "" || err != nil {
+		t.Fatalf("unlisted terminal matched: %q err=%v", got, err)
 	}
 }

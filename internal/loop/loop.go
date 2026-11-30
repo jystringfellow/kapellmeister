@@ -226,6 +226,8 @@ type Record struct {
 	Retry         int            `json:"retry,omitempty"`
 	Paths         []string       `json:"paths,omitempty"`
 	PathsMore     int            `json:"paths_more,omitempty"`
+	Saved         string         `json:"saved,omitempty"`
+	CutOffHead    string         `json:"cut_off_head,omitempty"`
 	Restored      bool           `json:"restored,omitempty"`
 	Usage         *Usage         `json:"usage,omitempty"`
 	Lessons       *LessonsRecord `json:"lessons,omitempty"`
