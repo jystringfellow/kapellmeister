@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -19,7 +20,7 @@ import (
 	"github.com/jystringfellow/kapellmeister/internal/loop"
 )
 
-func permissionCAO(t *testing.T, profiles map[string]cao.ProfilePermissions, loadable map[string]bool) *httptest.Server {
+func permissionCAO(t *testing.T, profiles map[string]cao.ProfilePermissions, loadable map[string]bool, failedProviders ...string) *httptest.Server {
 	t.Helper()
 	var mu sync.Mutex
 	next := 0
@@ -46,6 +47,10 @@ func permissionCAO(t *testing.T, profiles map[string]cao.ProfilePermissions, loa
 			}
 			json.NewEncoder(w).Encode(p)
 		case r.Method == "POST" && (r.URL.Path == "/sessions" || r.URL.Path == "/sessions/audition-permissions/terminals"):
+			if slices.Contains(failedProviders, r.URL.Query().Get("provider")) {
+				http.Error(w, "boot failed", http.StatusServiceUnavailable)
+				return
+			}
 			next++
 			fmt.Fprintf(w, `{"id":"%d","session_name":"audition-permissions"}`, next)
 		case r.Method == "PATCH" && strings.HasPrefix(r.URL.Path, "/terminals/"):

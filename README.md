@@ -551,6 +551,12 @@ the queue. The session is torn down afterwards unless you pass `-keep`. A chair'
 does not apply to its audition, which does no work. The table and `report.json` include each
 chair's permission label; see "Permissions" below.
 
+When run seat fallback is enabled and a primary in a named ensemble fails, audition also
+checks eligible later agents without substituting any chair. It prints the failed primary
+and the alternative's result on one line. This is a separate no-work readiness check:
+the primary failure still makes audition exit nonzero, and a passing alternative is not
+a guarantee that a real run will continue.
+
 ## Permissions
 
 `km audition` shows a `PERMISSIONS` column for every chair. `km config` reads CAO to show the
@@ -919,7 +925,8 @@ banner show `seat fallback on` or `seat fallback off`.
 
 Only `km run` substitutes: `km preflight`, `km audition`, `km rehearse`, `km play` and `km tune`
 do not substitute chairs. The audition banner shows the configured run fallback setting and
-states that audition itself does not fall back. `[chairs]`, `[ensembles]` and role flags name
+states that audition itself does not fall back, even when an alternative passes its
+readiness check. `[chairs]`, `[ensembles]` and role flags name
 one agent per chair and do not provide fallback lists.
 
 ### Message replies
