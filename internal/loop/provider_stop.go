@@ -3,6 +3,7 @@ package loop
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"regexp"
 	"strings"
 	"unicode"
@@ -100,26 +101,26 @@ func providerStopStatus(status string) bool {
 	}
 }
 
-func (e *Engine) providerStopLine(ctx context.Context, id, prompt string) string {
+func (e *Engine) providerStopLine(ctx context.Context, id, prompt string) (string, error) {
 	if e.Watcher == nil || id == "" {
-		return ""
+		return "", nil
 	}
 	terminals, err := e.Watcher.Terminals(ctx)
 	if err != nil {
-		return ""
+		return "", fmt.Errorf("listing terminals: %w", err)
 	}
 	for _, terminal := range terminals {
 		if terminal.ID != id {
 			continue
 		}
 		if !providerStopStatus(terminal.Status) {
-			return ""
+			return "", nil
 		}
 		screen, err := e.Watcher.Output(ctx, id)
 		if err != nil {
-			return ""
+			return "", fmt.Errorf("reading terminal output: %w", err)
 		}
-		return FindProviderStop(screen, prompt)
+		return FindProviderStop(screen, prompt), nil
 	}
-	return ""
+	return "", nil
 }

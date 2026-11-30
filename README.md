@@ -962,6 +962,9 @@ paths, then restores HEAD, index and worktree to the snapshot. If no replacement
 removes the saved copy and leaves the worktree as it was. Restores before a replay are reported
 as `replayed`. Ignored files are neither saved nor restored. A committing calls lead whose
 HEAD moved fails: replay would require rewriting history. A terminal that cannot be ended also prevents replay.
+The fallback record names the saved directory and any cut-off commit, even when the reply
+cannot be cleared after changing seats. A failed terminal or pane probe is reported with
+the original turn error instead of being treated as an availability signal.
 
 Every replacement starts with fresh memory. For `memory = "resume"`, progress and the record
 say that the earlier conversation is lost. A replacement calls lead gets the original brief

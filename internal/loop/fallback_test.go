@@ -626,6 +626,7 @@ func TestAStoppedEditingTurnRestoresHEADBeforeReplaying(t *testing.T) {
 	defer e.cleanupSnapshot()
 	before, _ := e.headState()
 	saved := ""
+	lostCommit := ""
 	old := e.Fallback.Next
 	e.Fallback.Next = func(ctx context.Context, stop *ProviderStop, p FallbackPoint) (Chair, error) {
 		saved = p.Saved
@@ -633,7 +634,7 @@ func TestAStoppedEditingTurnRestoresHEADBeforeReplaying(t *testing.T) {
 	}
 	f.actions["implement"] = func(s Step) {
 		if s.Chair.Provider == "first" {
-			commitFile(t, e, "partial-commit")
+			lostCommit = commitFile(t, e, "partial-commit")
 			return
 		}
 		after, _ := e.headState()
@@ -653,6 +654,90 @@ func TestAStoppedEditingTurnRestoresHEADBeforeReplaying(t *testing.T) {
 		t.Fatal("HEAD movement was not saved")
 	}
 	defer os.RemoveAll(saved)
+	rec := fallbackRecordIn(t, e.Records.(*bytes.Buffer))
+	if rec["cut_off_head"] != lostCommit || rec["saved"] != saved {
+		t.Fatalf("record=%v lost commit=%s saved=%s", rec, lostCommit, saved)
+	}
+}
+
+func fallbackRecordIn(t *testing.T, records *bytes.Buffer) map[string]any {
+	t.Helper()
+	dec := json.NewDecoder(bytes.NewReader(records.Bytes()))
+	for dec.More() {
+		var rec map[string]any
+		if err := dec.Decode(&rec); err != nil {
+			t.Fatal(err)
+		}
+		if rec["step"] == "fallback" {
+			return rec
+		}
+	}
+	t.Fatal("no fallback record")
+	return nil
+}
+
+func TestAReplyClearFailureStillRecordsTheChangedSeatAndSavedWork(t *testing.T) {
+	e, f, s, next := fallbackEngine(t)
+	defer e.cleanupSnapshot()
+	var saved string
+	old := e.Fallback.Next
+	e.Fallback.Next = func(ctx context.Context, stop *ProviderStop, p FallbackPoint) (Chair, error) {
+		saved = p.Saved
+		path := filepath.Join(f.dir, s.ReplyPath)
+		if err := os.MkdirAll(path, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(path, "child"), []byte("x"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return old(ctx, stop, p)
+	}
+	f.actions["implement"] = func(s Step) { f.write("partial-work", "work") }
+	_, err := e.replayStep(t.Context(), s, true, false)
+	defer os.RemoveAll(saved)
+	if err == nil || saved == "" || *next != 1 || len(f.steps) != 1 {
+		t.Fatalf("err=%v saved=%q replacements=%d steps=%d", err, saved, *next, len(f.steps))
+	}
+	rec := fallbackRecordIn(t, e.Records.(*bytes.Buffer))
+	if rec["saved"] != saved || rec["error"] == nil || !strings.Contains(err.Error(), saved) {
+		t.Fatalf("record=%v err=%v saved=%s", rec, err, saved)
+	}
+	if _, err := os.Stat(saved); err != nil {
+		t.Fatal(err)
+	}
+}
+
+type failedStopProbe struct {
+	*fakeWatcher
+	listing bool
+}
+
+func (w failedStopProbe) Terminals(ctx context.Context) ([]WatchedTerminal, error) {
+	if w.listing {
+		return nil, errors.New("list unavailable")
+	}
+	return w.fakeWatcher.Terminals(ctx)
+}
+
+func (w failedStopProbe) Output(context.Context, string) (string, error) {
+	return "", errors.New("pane unavailable")
+}
+
+func TestAFailedProviderStopProbePreservesTheTurnFailureAndExplainsWhyItCouldNotBeChecked(t *testing.T) {
+	for _, listing := range []bool{true, false} {
+		t.Run(fmt.Sprint(listing), func(t *testing.T) {
+			e, _, s, next := fallbackEngine(t)
+			e.Watcher = failedStopProbe{fakeWatcher: e.Watcher.(*fakeWatcher), listing: listing}
+			want := "pane unavailable"
+			if listing {
+				want = "list unavailable"
+			}
+			_, err := e.replayStep(t.Context(), s, false, false)
+			if err == nil || *next != 0 || !strings.Contains(err.Error(), want) || !strings.Contains(err.Error(), "turn failed") {
+				t.Fatalf("err=%v replacements=%d", err, *next)
+			}
+		})
+	}
 }
 
 func TestTransientSeatErrorsUseTheUsualRetriesThenFailWithoutReplacement(t *testing.T) {

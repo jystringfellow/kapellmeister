@@ -34,6 +34,7 @@ type FallbackPoint struct {
 	Round, Turn, Request int
 	MemoryLost           bool
 	Saved                string
+	CutOffHead           string
 	Paths                []string
 	PathsMore            int
 }
@@ -73,7 +74,11 @@ func (e *Engine) providerFailure(ctx context.Context, s Step, out StepResult, er
 	if !ok {
 		return err
 	}
-	if line := e.providerStopLine(ctx, out.TerminalID, firstSet(s.stopPrompt, s.Prompt)); line != "" {
+	line, probeErr := e.providerStopLine(ctx, out.TerminalID, firstSet(s.stopPrompt, s.Prompt))
+	if probeErr != nil {
+		return fmt.Errorf("%w; checking provider stop: %w", err, probeErr)
+	}
+	if line != "" {
 		if !e.Fallback.On {
 			return fmt.Errorf("%w; %s stopped serving (untrusted text from the agent's pane: %s); also lists %s; seat_fallback is off", err, s.Chair.Address, line, strings.Join(later, ", "))
 		}
@@ -161,14 +166,21 @@ func (e *Engine) replaceStopped(ctx context.Context, s *Step, err error, p Fallb
 	s.Assignment = Assignment{}
 	s.ReuseTerminal = ""
 	s.fallbackMemory = p.MemoryLost
+	record := Record{RunID: e.Config.RunID, Step: "fallback", Round: s.Round, Turn: s.Turn, Request: s.Request, Part: part, Chair: &chair, Paths: p.Paths, PathsMore: p.PathsMore, Saved: p.Saved, CutOffHead: p.CutOffHead, Detail: firstSet(stop.Detail, stop.Error())}
 	if err := e.clearFallbackReply(*s); err != nil {
+		err = fmt.Errorf("clearing fallback reply: %w", err)
+		if p.Saved != "" {
+			err = fmt.Errorf("%w; partial work saved in %s", err, p.Saved)
+		}
+		record.Error = err.Error()
+		e.record(record)
 		return err
 	}
 	if s.fallbackLead != "" {
 		s.Prompt = s.fallbackLead + "\n" + s.Prompt
 		s.fallbackLead = ""
 	}
-	e.record(Record{RunID: e.Config.RunID, Step: "fallback", Round: s.Round, Turn: s.Turn, Request: s.Request, Part: part, Chair: &chair, Paths: p.Paths, PathsMore: p.PathsMore, Detail: firstSet(stop.Detail, stop.Error())})
+	e.record(record)
 	return nil
 }
 func (e *Engine) replayStep(ctx context.Context, s Step, editing, commits bool) (StepResult, error) {
@@ -201,6 +213,9 @@ func (e *Engine) replayStep(ctx context.Context, s Step, editing, commits bool) 
 			}
 			if commits && after != head {
 				return out, fmt.Errorf("%v; HEAD moved during the cut-off turn; replaying would need history rewritten", err)
+			}
+			if after.Commit != head.Commit {
+				p.CutOffHead = after.Commit
 			}
 			p.Saved, p.Paths, p.PathsMore, inspectErr = e.savePartial(snapshot)
 			if inspectErr != nil {
