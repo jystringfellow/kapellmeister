@@ -131,7 +131,7 @@ func SeatLines(changes []SeatChange, lost []ProvidersLost) []string {
 			}
 			what, reason := "stopped serving", "untrusted text from the agent's pane"
 			if m.SeatFailed {
-				what, reason = "could not be seated", "boot error"
+				what, reason = "could not be seated", "untrusted boot error"
 			}
 			line = fmt.Sprintf("%s: %s (%s) %s at %s (%s: %s); %s (%s) takes the seat", c.Address, c.BlockedAgent, c.BlockedProvider, what, location, reason, c.Reason, c.SeatedAgent, c.SeatedProvider)
 			if m.MemoryLost {

@@ -46,15 +46,22 @@ type StepResponse struct {
 }
 
 type Terminal struct {
-	Description  string  `json:"description"`
-	TmuxSession  string  `json:"tmux_session"`
-	ID           string  `json:"id"`
-	Status       string  `json:"status"`
-	SessionName  string  `json:"session_name"`
-	Provider     string  `json:"provider"`
-	AgentProfile string  `json:"agent_profile"`
-	Model        *string `json:"model"`
-	ModelHonored *bool   `json:"model_honored"`
+	Description         string       `json:"description"`
+	TmuxSession         string       `json:"tmux_session"`
+	ID                  string       `json:"id"`
+	Status              string       `json:"status"`
+	SessionName         string       `json:"session_name"`
+	Provider            string       `json:"provider"`
+	AgentProfile        string       `json:"agent_profile"`
+	Model               *string      `json:"model"`
+	ModelHonored        *bool        `json:"model_honored"`
+	DeferredInitFailure *InitFailure `json:"deferred_init_failure,omitempty"`
+}
+
+type InitFailure struct {
+	Kind          string `json:"kind"`
+	Message       string `json:"message"`
+	ExceptionType string `json:"exception_type"`
 }
 
 func (c *Client) RunStep(ctx context.Context, req StepRequest) (StepResponse, error) {
@@ -93,6 +100,7 @@ func (c *Client) DeleteTerminal(ctx context.Context, id string) error {
 
 type Launch struct {
 	Profile, Provider, Model, WorkingDirectory string
+	DeferInit                                  bool
 }
 
 func (l Launch) query() url.Values {
@@ -102,6 +110,9 @@ func (l Launch) query() url.Values {
 	}
 	if l.Model != "" {
 		q.Set("model", l.Model)
+	}
+	if l.DeferInit {
+		q.Set("defer_init", "true")
 	}
 	return q
 }

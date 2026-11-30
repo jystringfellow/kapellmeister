@@ -6,12 +6,15 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"reflect"
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -103,6 +106,35 @@ func TestASeatCallThatTimesOutWithAnIdentifiedTerminalRetriesOnceAfterRelease(t 
 	_, err := e.replayStep(context.Background(), s, false, false)
 	if err != nil || seats != 2 || *next != 0 {
 		t.Fatalf("err=%v seats=%d next=%d", err, seats, *next)
+	}
+}
+
+func TestADeferredReadinessTimeoutReplacesOnlyAfterBothIdentifiedTerminalsAreEnded(t *testing.T) {
+	e, f, s, next := fallbackEngine(t)
+	var boots atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == "POST" {
+			if r.URL.Query().Get("provider") == "first" {
+				fmt.Fprintf(w, `{"id":"first-%d","session_name":"podium","status":"unknown"}`, boots.Add(1))
+			} else {
+				fmt.Fprint(w, `{"id":"ready","session_name":"podium","status":"idle"}`)
+			}
+			return
+		}
+		fmt.Fprintf(w, `{"id":%q,"status":"error","deferred_init_failure":{"phase":"deferred_init","kind":"provider_init_error","exception_type":"TimeoutError","message":"Codex initialization timed out after 60s"}}`, strings.TrimPrefix(r.URL.Path, "/terminals/"))
+	}))
+	t.Cleanup(server.Close)
+	e.Fallback.Seat = (CAOStepper{Client: cao.NewClient(server.URL), Session: "podium"}).SeatIn
+	originalNext := e.Fallback.Next
+	e.Fallback.Next = func(ctx context.Context, stop *ProviderStop, point FallbackPoint) (Chair, error) {
+		if !stop.SeatFailed || !slices.Contains(f.released, "first-1") || !slices.Contains(f.released, "first-2") {
+			t.Fatalf("stop=%+v released=%v", stop, f.released)
+		}
+		return originalNext(ctx, stop, point)
+	}
+	_, err := e.replayStep(t.Context(), s, false, false)
+	if err != nil || boots.Load() != 2 || *next != 1 || len(f.steps) != 1 || f.steps[0].Chair.Provider != "second" {
+		t.Fatalf("err=%v boots=%d replacements=%d steps=%+v", err, boots.Load(), *next, f.steps)
 	}
 }
 func TestACAORequestErrorBeforeTheFirstCueDoesNotFallBack(t *testing.T) {

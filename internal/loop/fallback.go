@@ -24,7 +24,7 @@ type ProviderStop struct {
 
 func (s *ProviderStop) Error() string {
 	if s.SeatFailed {
-		return "provider could not be seated (boot error: " + s.Text + ")"
+		return "provider could not be seated (untrusted boot error: " + s.Text + ")"
 	}
 	return "provider stopped serving (untrusted text from the agent's pane: " + s.Text + ")"
 }
@@ -102,13 +102,17 @@ func (e *Engine) seatForTurn(ctx context.Context, s Step) (Seat, error) {
 		if ctx.Err() != nil {
 			return seat, err
 		}
+		if requestError(err) && !transientSeatFailure(err, e.Fallback.Session) {
+			return seat, err
+		}
 		if errors.Is(err, context.DeadlineExceeded) {
 			if hadTerminal && n == 0 {
 				continue
 			}
-			return seat, err
-		}
-		if requestError(err) && !transientSeatFailure(err, e.Fallback.Session) {
+			var readiness seatReadinessTimeout
+			if hadTerminal && errors.As(err, &readiness) {
+				return seat, &ProviderStop{Chair: s.Chair, Text: cleanText(err.Error()), SeatFailed: true}
+			}
 			return seat, err
 		}
 		if !transientSeatFailure(err, e.Fallback.Session) {

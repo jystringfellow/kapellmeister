@@ -237,6 +237,27 @@ func TestAMidRunServerFailureStopsWithoutReplacingTheChair(t *testing.T) {
 	}
 }
 
+func TestAMidRunReadinessTimeoutIsReportedAsASeatLocalBootFailure(t *testing.T) {
+	f := &fallbackCAO{stopProvider: "pa", readinessFailure: true}
+	_, args := fallbackFixture(t, f, false)
+	out, err := captureStdout(t, func() error { return runCommand(args) })
+	if err != nil || !strings.Contains(out, "untrusted boot error:") || !strings.Contains(out, "seats changed") {
+		t.Fatalf("err=%v out=%s", err, out)
+	}
+	result := fallbackRecord(t, onlyRunRecord(t), "result.json")
+	changes, ok := result["seats_changed"].([]any)
+	if !ok || len(changes) != 2 {
+		t.Fatalf("changes=%v", result["seats_changed"])
+	}
+	for _, change := range changes {
+		seat := change.(map[string]any)
+		mid := seat["mid_run"].(map[string]any)
+		if mid["seat_failed"] != true || seat["seated_provider"] != "pb" {
+			t.Fatalf("change=%v", seat)
+		}
+	}
+}
+
 func TestAMidRunInvalidSeatRequestFailsWithoutReplacingTheChair(t *testing.T) {
 	f := &fallbackCAO{stopProvider: "pa", stopBootStatus: 400}
 	_, args := fallbackFixture(t, f, false)

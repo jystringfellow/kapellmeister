@@ -146,7 +146,7 @@ func (r *runSeatFallback) next(ctx context.Context, stop *loop.ProviderStop, p l
 	}
 	reason := "stopped serving at " + location + " (untrusted text from the agent's pane: " + plain(stop.Text) + ")"
 	if stop.SeatFailed {
-		reason = "could not be seated at " + location + " (boot error: " + plain(stop.Text) + ")"
+		reason = "could not be seated at " + location + " (untrusted boot error: " + plain(stop.Text) + ")"
 	}
 	r.history[addr] = append(r.history[addr], ensemble.TriedAgent{Agent: r.agents[addr] + " (" + stop.Chair.Provider + ")", Reason: reason})
 	var tried []ensemble.TriedAgent
