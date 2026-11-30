@@ -77,7 +77,8 @@ func auditionCommand(args []string) error {
 	ensembleName := firstNonEmpty(*name, defaultEnsembleName)
 	fmt.Printf("→ audition %s: %d chair(s)\n", ensembleName, len(members))
 	fmt.Printf("seat fallback %s for km run; audition does not fall back\n", map[bool]string{true: "on", false: "off"}[s.SeatFallback])
-	report, err := ensemble.Audition{Client: client, Ensemble: ensembleName, Worktree: wt, Members: members, Timeout: *timeout, KM: km, Keep: *keep}.Run(ctx)
+	audition := ensemble.Audition{Client: client, Ensemble: ensembleName, Worktree: wt, Members: members, Timeout: *timeout, KM: km, Keep: *keep}
+	report, err := audition.Run(ctx)
 	if err != nil {
 		return err
 	}
@@ -87,10 +88,75 @@ func auditionCommand(args []string) error {
 	}
 	printAudition(os.Stdout, report, *keep)
 	if !report.OK {
+		if s.SeatFallback && *name != "" {
+			spec, found, err := ensemble.Find(*name, loop.Home(), wt, s.Defined)
+			if err != nil {
+				return err
+			}
+			if found {
+				auditionAlternatives(ctx, audition, s, spec, report, &policy, os.Stdout)
+			}
+		}
 		failed := failedChairs(report)
 		return fmt.Errorf("audition failed for %d chair(s): %s", len(failed), strings.Join(failed, ", "))
 	}
 	return nil
+}
+
+func auditionAlternatives(ctx context.Context, audition ensemble.Audition, s loop.Settings, spec ensemble.Spec, report ensemble.Report, policy *loop.Policy, out io.Writer) {
+	blocked := map[string]bool{}
+	for i, result := range report.Chairs {
+		if !result.OK {
+			blocked[audition.Members[i].Chair.Provider] = true
+		}
+	}
+	for i, result := range report.Chairs {
+		if result.OK || ctx.Err() != nil {
+			continue
+		}
+		primary := audition.Members[i]
+		_, later := spec.Listed(primary.Section, primary.Name, s.Agents, s.Defined)
+		if len(later) == 0 {
+			continue
+		}
+		kind := "cue failed"
+		if strings.HasPrefix(result.Problem, "boot:") {
+			kind = "boot failed"
+		}
+		status := "no eligible alternative"
+		for _, entry := range later {
+			if !ensemble.Eligible(entry, s.Agents) || ctx.Err() != nil {
+				continue
+			}
+			next, err := spec.Seat(s.Defined, primary.Section, primary.Name, entry)
+			if err != nil || blocked[next.Chair.Provider] {
+				continue
+			}
+			next.Chair = next.Chair.WithDefinitionOf(primary.Chair)
+			if err := checkPin(*policy, next.Part, next.Address(spec.Name), entry, next.Chair); err != nil {
+				continue
+			}
+			if err := ensureProfilesTo(ctx, audition.Client, policy, memberSteps(next, s.Score.Score, policy), out); err != nil {
+				status = entry + " could not be checked: " + plain(err.Error())
+				continue
+			}
+			trialAudition := audition
+			trialAudition.Members = []ensemble.Member{next}
+			trialAudition.Keep = false
+			sizeMembers(*policy, trialAudition.Members)
+			trial, err := trialAudition.Run(ctx)
+			if err != nil {
+				status = next.Chair.String() + " could not be checked: " + plain(err.Error())
+				break
+			}
+			status = next.Chair.String() + " failed"
+			if trial.OK {
+				status = next.Chair.String() + " ok"
+				break
+			}
+		}
+		fmt.Fprintf(out, "%s  %s %s; fallback %s\n", result.Address, primary.Chair.String(), kind, status)
+	}
 }
 
 func printAudition(w io.Writer, r ensemble.Report, kept bool) {
