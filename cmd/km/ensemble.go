@@ -323,10 +323,22 @@ func resolveNativeMembers(worktree string, portable bool, members []ensemble.Mem
 	return nil
 }
 
-func resolveEnsembleMembers(worktree, name string, agents loop.Agents, members []ensemble.Member) error {
+func printNativeFallbackWarnings(out io.Writer, spec ensemble.Spec, agents loop.Agents) {
+	for _, warning := range spec.NativeFallbackWarnings(agents) {
+		fmt.Fprintln(out, plain(warning))
+	}
+}
+
+func resolveEnsembleMembers(worktree, name string, agents loop.Agents, members []ensemble.Member, output io.Writer) error {
 	spec, found, err := ensemble.Find(name, loop.Home(), worktree, agents)
 	if err != nil {
 		return err
 	}
-	return resolveNativeMembers(worktree, found && spec.Portable(), members)
+	if err := resolveNativeMembers(worktree, found && spec.Portable(), members); err != nil {
+		return err
+	}
+	if found {
+		printNativeFallbackWarnings(output, spec, agents)
+	}
+	return nil
 }

@@ -433,6 +433,54 @@ func TestNativeProfilesWithDifferentAgentsCannotShareAName(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestIncompatibleNativeAlternativesProduceTheSameWarningInCheckRunRehearseAndAudition(t *testing.T) {
+	fakeProfileInstall(t)
+	profiles := permissionCAO(t, map[string]cao.ProfilePermissions{"km-claude": {}, "km-codex": {}}, nil)
+	f := &fallbackCAO{profileURL: profiles.URL}
+	path, args := fallbackFixture(t, f, false)
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeFile(t, path, strings.Replace(string(data), "agents = ['b']", "agents = ['claude', 'codex']\nnative_agent = 'demo'", 1))
+	writeFile(t, filepath.Join(loop.Home(), "config.toml"), "[agents]\navailable = ['a', 'b', 'same', 'claude', 'codex']\n[agents.define]\na = 'pa:a'\nb = 'pb:b'\nsame = 'pa:other'\n")
+	home := t.TempDir()
+	t.Setenv("CLAUDE_CONFIG_DIR", home)
+	writeFile(t, filepath.Join(home, "agents", "demo.md"), "---\nname: demo\ntools: Read\n---\n")
+	var check, diag bytes.Buffer
+	if err := checkCommand("ensemble", []string{"-worktree", args[3], path}, nil, &check, &diag, ""); err != nil {
+		t.Fatalf("check %v %s %s", err, check.String(), diag.String())
+	}
+	warning := ""
+	for _, line := range strings.Split(check.String(), "\n") {
+		if strings.HasPrefix(line, "WARNING:") {
+			warning = line
+		}
+	}
+	if !strings.Contains(warning, "cannot be seated") || !strings.Contains(warning, "agent-named hooks") {
+		t.Fatalf("missing native compatibility warning: %s", check.String())
+	}
+	for _, tc := range []struct {
+		name string
+		run  func() error
+	}{
+		{"run", func() error { return runCommand(args) }},
+		{"rehearse", func() error {
+			return rehearseCommand([]string{"-worktree", args[3], "-ensemble", "thorough", "-task", "probe", "-cao", unreachableCAO, "-timeout", "30s"})
+		}},
+		{"audition", func() error {
+			return auditionCommand([]string{"-worktree", args[3], "-ensemble", "thorough", "-cao", unreachableCAO, "-timeout", "30s"})
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			out, _ := captureStdout(t, tc.run)
+			if !strings.Contains(out, warning+"\n") {
+				t.Fatalf("missing %q in %s", warning, out)
+			}
+		})
+	}
+}
 func TestMissingNativeBaseProfileSuggestsInstallingItsAgent(t *testing.T) {
 	srv := permissionCAO(t, map[string]cao.ProfilePermissions{}, nil)
 	p := loop.DefaultPolicy()

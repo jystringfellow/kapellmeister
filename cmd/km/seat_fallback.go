@@ -233,7 +233,7 @@ func seatCandidate(ctx context.Context, client *cao.Client, s loop.Settings, spe
 		resolved, err := s.Defined.ResolveChair(agent)
 		if err == nil && resolved.Provider != "claude_code" {
 			base, _, _ := loop.SplitTier(agent)
-			return ensemble.Member{}, fmt.Errorf("%s cannot play native agent %s (only claude_code can)", base, original.Chair.NativeAgent)
+			return ensemble.Member{}, fmt.Errorf("%s cannot play native agent %s (only claude_code can); native tools, model and agent-named hooks cannot be preserved", base, original.Chair.NativeAgent)
 		}
 	}
 	m, err := spec.Seat(s.Defined, original.Section, original.Name, agent)

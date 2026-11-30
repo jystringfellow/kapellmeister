@@ -35,6 +35,7 @@ func TestEveryProviderStopPatternMatchesItsMessageAndNotItsNearMiss(t *testing.T
 func TestProviderStopsDoNotIncludePermissionRequestsAuthenticationOrAgentProse(t *testing.T) {
 	for _, screen := range []string{
 		"Usage limit reached\nDo you want to proceed?\nEsc to cancel",
+		"● Usage limit reached\nDo you want to proceed?",
 		"Please run /login",
 		"Please log out and sign in again",
 		"The documentation now says \"Usage limit reached\".",
@@ -58,6 +59,50 @@ func TestAvailabilityBannerMayHaveALeadingMarkerOrAKnownDisplaySuffix(t *testing
 	} {
 		if got := FindProviderStop(line, ""); got != line {
 			t.Errorf("banner=%q matched=%q", line, got)
+		}
+	}
+}
+
+func TestUnconfirmedAvailabilityBannerFormsAndTheirNearMisses(t *testing.T) {
+	for _, tc := range []struct{ name, positive, near string }{
+		{"unconfirmed filled bullet", "● Usage limit reached", "● Usage limit reached is an example"},
+		{"unconfirmed CLI bullet", "⏺ Usage limit reached", "⏺ The documentation says Usage limit reached"},
+		{"unconfirmed five-hour limit", "5-hour limit reached ∙ resets 2pm", "5-hour limit nearly reached"},
+		{"unconfirmed weekly limit", "Weekly limit reached ∙ resets 3pm", "Weekly limit reached ∙ permission denied"},
+		{"unconfirmed reset sentence", "You've hit your usage limit. Your limit will reset at 3pm.", "You've hit your usage limit. Your limit will reset at 3pm. This is an example."},
+		{"unconfirmed wrapped banner", "You've hit your usage\nlimit ∙ resets 3pm", "You've hit your usage\nlimit ∙ access denied"},
+		{"unconfirmed structured rate limit", `API Error: 429 {"type":"error","error":{"type":"rate_limit_error"}}`, `API Error: 429 {"type":"error","error":{"type":"authentication_error"}}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := FindProviderStop(tc.positive, ""); got == "" {
+				t.Errorf("did not match %q", tc.positive)
+			}
+			if got := FindProviderStop(tc.near, ""); got != "" {
+				t.Errorf("matched near miss %q: %q", tc.near, got)
+			}
+			if got := FindProviderStop(tc.positive, tc.positive); got != "" {
+				t.Errorf("matched quoted banner: %q", got)
+			}
+		})
+	}
+}
+
+func TestUnconfirmedWrappedBannerMustFitInsideTheLastEightLines(t *testing.T) {
+	screen := "You've hit your usage\nlimit ∙ resets 3pm\n" + strings.Repeat("ordinary line\n", 7)
+	if got := FindProviderStop(screen, ""); got != "" {
+		t.Fatalf("matched outside the pane window: %q", got)
+	}
+}
+
+func TestAQuotedOrTruncatedStructuredRateLimitIsNotAStop(t *testing.T) {
+	for _, screen := range []string{
+		"API Error: 429 rate_limit_error is an example",
+		`API Error: 429 {"type":"rate_limit_error"} trailing prose`,
+		`API Error: 429 {"type":"rate_limit_error","message":"access denied"}`,
+		`API Error: 429 {"type":"authentication_error","error":{"type":"rate_limit_error"}}`,
+	} {
+		if got := FindProviderStop(screen, ""); got != "" {
+			t.Errorf("unexpected provider stop: %q", got)
 		}
 	}
 }
