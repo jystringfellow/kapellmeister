@@ -941,8 +941,10 @@ are retried once, then fail the run. If a seat request times out without a termi
 probes the session and reports whether CAO is reachable, but does not replace the chair:
 even an empty listing does not prove that an earlier request cannot still create a terminal.
 Request errors, blocked startup prompts and terminal-server outages do not trigger fallback.
-No provider availability wording has been verified against live output; formatted or
-wrapped messages may not match. When a real message is observed, update the fixed patterns
+No provider availability wording has been verified against live output. The added display
+markers, five-hour and weekly limit banners, reset sentence, two-line banner and structured
+429 rate-limit example are synthetic, unconfirmed test cases; other formatted or wrapped
+messages may not match. When a real message is observed, update the fixed patterns
 in `internal/loop/provider_stop.go` and add a matching example and near miss to
 `internal/loop/provider_stop_test.go`. Permission, policy and credential messages are not
 availability signals.
@@ -951,7 +953,9 @@ The next agent must be available or a permitted `provider:profile[:model]` entry
 passed preflight, skips providers already blocked in the run, and keeps the replacement in the
 chair for later steps. The chair's tier, timeout and focus stay with the chair, and a listed agent's own `@tier` pin applies to that agent when it takes the seat. Exhaustion names every
 agent tried and its reason. Native chairs keep their current behavior; later non-native agents
-remain refused. With `seat_fallback` off, mid-run fallback is disabled too, and a recognized
+remain refused because their native tools, model and agent-named hooks cannot be preserved.
+Ensemble check, rehearsal, audition and the run banner warn about these listed alternatives.
+With `seat_fallback` off, mid-run fallback is disabled too, and a recognized
 provider refusal names the pane text and later agents with `seat_fallback is off`.
 
 Review, gate, classifier, called chairs and `writes = "reply"` steps replay their inputs under

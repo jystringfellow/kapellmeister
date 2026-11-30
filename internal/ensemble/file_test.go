@@ -15,6 +15,34 @@ import (
 
 var everyAgent = []string{"claude", "codex", "copilot", "agy"}
 
+func TestTheExampleEnsembleListsADifferentProviderForEveryChair(t *testing.T) {
+	path := filepath.Join("..", "..", RepoDir, "thorough.toml")
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	agents := loop.BuiltInAgents()
+	spec, err := CheckPortable("thorough", path, string(data), agents)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, section := range spec.Sections {
+		for _, chair := range section.Chairs {
+			providers := map[string]bool{}
+			for _, entry := range chair.Agents {
+				resolved, err := agents.ResolveChair(entry)
+				if err != nil {
+					t.Fatal(err)
+				}
+				providers[resolved.Provider] = true
+			}
+			if len(providers) < 2 {
+				t.Errorf("%s.%s lists only one provider", section.Name, chair.Name)
+			}
+		}
+	}
+}
+
 func writeEnsemble(t *testing.T, dir, name, body string) string {
 	t.Helper()
 	path := filepath.Join(dir, name+".toml")

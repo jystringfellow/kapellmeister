@@ -683,6 +683,7 @@ func runAt(ctx context.Context, args []string, stdout, stderr io.Writer, handle 
 		if *ensembleName != "" {
 			fmt.Fprintf(output, "ensemble %s\nseat fallback %s\n", *ensembleName, map[bool]string{true: "on", false: "off"}[s.SeatFallback])
 		}
+		printNativeFallbackWarnings(output, fallbackSpec, s.Defined)
 		printPolicy(output, &policy, s.Score.Score, len(stepChairs(chairs, s.Score.Score)["classify"]) > 0)
 		for _, note := range s.Score.Score.CommitNotes() {
 			fmt.Fprintln(output, note)

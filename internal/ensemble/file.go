@@ -605,6 +605,34 @@ func (s Spec) Listed(section, chair string, available []string, agents loop.Agen
 	return "", nil
 }
 
+func (s Spec) NativeFallbackWarnings(agents loop.Agents) []string {
+	var warnings []string
+	for _, section := range s.Sections {
+		for _, chair := range section.Chairs {
+			if chair.NativeAgent == "" {
+				continue
+			}
+			native := false
+			var incompatible []string
+			for _, entry := range chair.Agents {
+				resolved, err := agents.ResolveChair(entry)
+				if err != nil {
+					continue
+				}
+				if resolved.Provider == "claude_code" {
+					native = true
+				} else if native {
+					incompatible = append(incompatible, entry)
+				}
+			}
+			if len(incompatible) > 0 {
+				warnings = append(warnings, fmt.Sprintf("WARNING: %s.%s@%s plays native agent %s; %s cannot be seated as alternatives because the native definition (tools, model and agent-named hooks) cannot be preserved", section.Name, chair.Name, s.Name, chair.NativeAgent, strings.Join(incompatible, ", ")))
+			}
+		}
+	}
+	return warnings
+}
+
 func (s Spec) Seat(agents loop.Agents, section, chair, entry string) (Member, error) {
 	for _, sec := range s.Sections {
 		if sec.Name == section {
@@ -626,7 +654,7 @@ func (s Spec) Seat(agents loop.Agents, section, chair, entry string) (Member, er
 					}
 					if c.NativeAgent != "" {
 						if resolved.Provider != "claude_code" {
-							return Member{}, fmt.Errorf("%s cannot play native agent %s (only claude_code can)", entry, c.NativeAgent)
+							return Member{}, fmt.Errorf("%s cannot play native agent %s (only claude_code can); native tools, model and agent-named hooks cannot be preserved", entry, c.NativeAgent)
 						}
 						resolved.Agent = agents.NameOf(resolved)
 						resolved.NativeAgent = c.NativeAgent
