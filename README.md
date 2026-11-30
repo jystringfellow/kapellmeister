@@ -1,4 +1,14 @@
-# kapellmeister
+<h1><picture><source media="(prefers-color-scheme: dark)" srcset="./docs/brand/kapellmeister-wordmark-dark.svg"><img alt="Kapellmeister" src="./docs/brand/kapellmeister-wordmark-light.svg"></picture></h1>
+
+Orchestrate AI agent ensembles through CAO.
+
+**Explore the suite**
+
+<p>
+<a href="https://github.com/jystringfellow/kapellmeister"><picture><source media="(prefers-color-scheme: dark)" srcset="./docs/brand/kapellmeister-badge-dark.svg"><img alt="Kapellmeister" src="./docs/brand/kapellmeister-badge-light.svg"></picture></a>
+<a href="https://github.com/jystringfellow/scoring-stage"><picture><source media="(prefers-color-scheme: dark)" srcset="./docs/brand/scoring-stage-badge-dark.svg"><img alt="Scoring Stage" src="./docs/brand/scoring-stage-badge-light.svg"></picture></a>
+<a href="https://github.com/jystringfellow/metronome"><picture><source media="(prefers-color-scheme: dark)" srcset="./docs/brand/metronome-badge-dark.svg"><img alt="Metronome" src="./docs/brand/metronome-badge-light.svg"></picture></a>
+</p>
 
 kapellmeister conducts coding agents (including Claude Code, Codex, Copilot CLI and Antigravity)
 through [CLI Agent Orchestrator](https://github.com/awslabs/cli-agent-orchestrator) (CAO). You seat
