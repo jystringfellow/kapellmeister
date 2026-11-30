@@ -194,9 +194,9 @@ func TestRunStepRespectsACancelledContext(t *testing.T) {
 func TestRunStepWithoutATimeoutIsBoundedOnlyByTheCallersContext(t *testing.T) {
 	c := NewClient(hangingServer(t, "").URL)
 	c.Timeout, c.StepMargin = time.Millisecond, time.Millisecond
+	start := time.Now()
 	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
 	defer cancel()
-	start := time.Now()
 	_, err := c.RunStep(ctx, StepRequest{})
 	if err != context.DeadlineExceeded || time.Since(start) < 50*time.Millisecond {
 		t.Fatalf("error = %v after %s, want caller deadline", err, time.Since(start))
