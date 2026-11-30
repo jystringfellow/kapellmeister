@@ -2,11 +2,35 @@ package main
 
 import (
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/jystringfellow/kapellmeister/internal/ensemble"
 	"github.com/jystringfellow/kapellmeister/internal/loop"
 )
+
+func TestAuditionReportsRunSeatFallbackWithoutSubstitutingChairs(t *testing.T) {
+	for _, tc := range []struct{ setting, status string }{
+		{"true", "on"},
+		{"false", "off"},
+	} {
+		t.Run(tc.status, func(t *testing.T) {
+			t.Setenv(loop.HomeEnv, t.TempDir())
+			t.Setenv(loop.StateEnv, t.TempDir())
+			writeFile(t, loop.UserConfigPath(loop.Home()), "[run]\nseat_fallback = "+tc.setting+"\n")
+			srv := permissionCAO(t, nil, nil)
+			args := []string{"-worktree", t.TempDir(), "-cao", srv.URL, "-timeout", "1s"}
+			for _, role := range loop.ChairRoles {
+				args = append(args, "-"+role, "other:chair:explicit")
+			}
+			out, err := captureStdout(t, func() error { return auditionCommand(args) })
+			want := "seat fallback " + tc.status + " for km run; audition does not fall back"
+			if err != nil || !strings.Contains(out, want) {
+				t.Fatalf("err=%v, expected %q in %s", err, want, out)
+			}
+		})
+	}
+}
 
 func TestCueDoneClosesTheCueAsTheChairsCAOTerminal(t *testing.T) {
 	t.Setenv("CAO_TERMINAL_ID", "16780b6d")
