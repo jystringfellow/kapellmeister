@@ -931,12 +931,16 @@ a fixed phrase (with recognised decoration or reset/upgrade suffixes), excludes 
 from the brief, and requires the same message on two blocker polls to end a stuck turn early.
 Processing terminals, terminals waiting for an answer, permission dialogs, rejected credentials,
 ordinary timeouts, missing or refused replies, guard failures and cancellation do not trigger
-fallback. CAO server errors during terminal boot receive the usual preflight retries;
-other unclassified boot errors are retried once. Exhausted retries fail the run rather than
-blaming a provider. A timed-out seat call is retried once only if CAO identified the terminal
-and km has ended it; otherwise the original launch may still be running, so the run fails.
-A boot error does not mark a provider blocked for other chairs. CAO request failures and
-server outages do not trigger mid-run fallback.
+fallback. For mid-run seating, km asks CAO for deferred initialization, which identifies
+the terminal before the agent becomes ready. A confirmed readiness timeout is retried once
+after ending that terminal; if it happens again and the second terminal is ended, the chair
+can try its next listed agent. A failed start is local to that chair, not a provider-wide
+block. The boot error is quoted as untrusted text under `seats changed`.
+CAO server errors receive the usual preflight retries and other unclassified boot errors
+are retried once, then fail the run. If a seat request times out without a terminal ID, km
+probes the session and reports whether CAO is reachable, but does not replace the chair:
+even an empty listing does not prove that an earlier request cannot still create a terminal.
+Request errors, blocked startup prompts and terminal-server outages do not trigger fallback.
 No provider availability wording has been verified against live output; formatted or
 wrapped messages may not match. When a real message is observed, update the fixed patterns
 in `internal/loop/provider_stop.go` and add a matching example and near miss to

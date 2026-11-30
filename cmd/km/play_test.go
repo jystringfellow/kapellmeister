@@ -101,7 +101,7 @@ func (f *playCAO) serve(t *testing.T) *httptest.Server {
 			f.sent = append(f.sent, "create "+id)
 			f.launches = append(f.launches, map[string]string{"provider": r.URL.Query().Get("provider"), "profile": r.URL.Query().Get("agent_profile"), "model": r.URL.Query().Get("model")})
 			session := strings.TrimSuffix(strings.TrimPrefix(r.URL.Path, "/sessions/"), "/terminals")
-			_ = json.NewEncoder(w).Encode(cao.Terminal{ID: id, SessionName: session})
+			_ = json.NewEncoder(w).Encode(cao.Terminal{ID: id, SessionName: session, Status: "idle"})
 		case r.Method == http.MethodPatch && (strings.HasSuffix(r.URL.Path, "/group") || strings.HasSuffix(r.URL.Path, "/metadata")):
 			fmt.Fprint(w, `{}`)
 		case r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/output"):

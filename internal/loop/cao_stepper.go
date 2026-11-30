@@ -3,7 +3,9 @@ package loop
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/jystringfellow/kapellmeister/internal/cao"
@@ -19,6 +21,10 @@ func (e reuseRefusedError) Unwrap() error        { return e.error }
 type runRequestError struct{ error }
 
 func (e runRequestError) Unwrap() error { return e.error }
+
+type seatReadinessTimeout struct{ error }
+
+func (e seatReadinessTimeout) Unwrap() error { return context.DeadlineExceeded }
 
 type CAOStepper struct {
 	Session string
@@ -126,7 +132,7 @@ func (c CAOStepper) SeatIn(ctx context.Context, chair Chair, dir string) (Seat, 
 	if err := chair.CheckDefinition(dir); err != nil {
 		return Seat{}, err
 	}
-	t, err := c.Client.AddTerminal(ctx, c.Session, cao.Launch{Provider: chair.Provider, Profile: chair.Profile, Model: chair.Model, WorkingDirectory: dir})
+	t, err := c.Client.AddTerminal(ctx, c.Session, cao.Launch{Provider: chair.Provider, Profile: chair.Profile, Model: chair.Model, WorkingDirectory: dir, DeferInit: true})
 	var herr *cao.HTTPError
 	if errors.As(err, &herr) && herr.TerminalID != "" {
 		t.ID = herr.TerminalID
@@ -134,11 +140,102 @@ func (c CAOStepper) SeatIn(ctx context.Context, chair Chair, dir string) (Seat, 
 			t = info
 		}
 	}
+	if err == nil {
+		t, err = c.waitSeatReady(ctx, t)
+	} else if t.ID == "" && errors.Is(err, context.DeadlineExceeded) && ctx.Err() == nil {
+		if _, probeErr := c.Client.SessionTerminals(ctx, c.Session); probeErr != nil {
+			err = fmt.Errorf("%w; checking CAO session: %v", err, probeErr)
+		} else {
+			err = fmt.Errorf("%w; CAO session is reachable but launch ownership is unconfirmed", err)
+		}
+	}
 	seat := Seat{TerminalID: t.ID, Session: t.SessionName, Honored: t.ModelHonored}
 	if t.Model != nil {
 		seat.Model = *t.Model
 	}
 	return seat, err
+}
+
+func seatReady(t cao.Terminal) (bool, error) {
+	if t.ID == "" {
+		return false, runRequestError{errors.New("CAO did not identify the new terminal")}
+	}
+	if t.Status == "waiting_user_answer" {
+		return false, runRequestError{fmt.Errorf("CAO terminal %s is waiting for an answer", t.ID)}
+	}
+	if failure := t.DeferredInitFailure; failure != nil {
+		message := cleanText(failure.Message)
+		err := fmt.Errorf("CAO initialization failure: %s", message)
+		lower := strings.ToLower(message)
+		if failure.Kind == "provider_init_error" && failure.ExceptionType == "TimeoutError" &&
+			strings.Contains(lower, " initialization timed out after ") && !strings.Contains(lower, "shell initialization") &&
+			FindBlocker(message) == "" && !providerAccessWording.MatchString(message) {
+			return false, seatReadinessTimeout{err}
+		}
+		return false, runRequestError{err}
+	}
+	switch t.Status {
+	case "idle", "completed":
+		return true, nil
+	case "unknown", "processing":
+		return false, nil
+	default:
+		return false, runRequestError{fmt.Errorf("CAO terminal %s is not ready (status %q)", t.ID, t.Status)}
+	}
+}
+
+func (c CAOStepper) waitSeatReady(ctx context.Context, t cao.Terminal) (cao.Terminal, error) {
+	limit := c.Client.LaunchTimeout
+	if limit <= 0 {
+		limit = 90 * time.Second
+	}
+	readyCtx, cancel := context.WithTimeout(ctx, limit)
+	defer cancel()
+	read := func(ctx context.Context) error {
+		info, err := c.Client.Terminal(ctx, t.ID)
+		if err != nil {
+			return err
+		}
+		if info.ID != t.ID {
+			return errors.New("CAO returned a different terminal while checking readiness")
+		}
+		t = info
+		return nil
+	}
+	ticker := time.NewTicker(time.Second)
+	defer ticker.Stop()
+	for {
+		if ready, err := seatReady(t); ready || err != nil {
+			return t, err
+		}
+		if err := read(readyCtx); err != nil && readyCtx.Err() == nil {
+			return t, runRequestError{err}
+		}
+		if ready, err := seatReady(t); ready || err != nil {
+			return t, err
+		}
+		select {
+		case <-ticker.C:
+		case <-readyCtx.Done():
+			if ctx.Err() != nil {
+				return t, ctx.Err()
+			}
+			if err := read(ctx); err != nil {
+				return t, runRequestError{err}
+			}
+			if ready, err := seatReady(t); ready || err != nil {
+				return t, err
+			}
+			screen, err := (CAOWatcher{Client: c.Client}).Output(ctx, t.ID)
+			if err != nil {
+				return t, runRequestError{err}
+			}
+			if t.Status != "unknown" || FindBlocker(screen) != "" || FindPermissionDialog(screen) != "" || providerAccessWording.MatchString(screen) {
+				return t, runRequestError{fmt.Errorf("CAO terminal %s did not become ready", t.ID)}
+			}
+			return t, seatReadinessTimeout{fmt.Errorf("CAO terminal %s did not become ready within %s", t.ID, limit)}
+		}
+	}
 }
 
 func (c CAOStepper) Unseat(ctx context.Context, session string) error {

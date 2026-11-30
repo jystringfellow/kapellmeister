@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -442,15 +443,22 @@ func TestCAOStepperReadsAChairsScreenThroughCAOWithoutTmux(t *testing.T) {
 
 func TestAChairCanBeSeatedInTheExistingSession(t *testing.T) {
 	var launch cao.Launch
+	var deferred, checked bool
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == "GET" && r.URL.Path == "/terminals/chair" {
+			checked = true
+			_, _ = w.Write([]byte(`{"id":"chair","session_name":"podium","status":"idle"}`))
+			return
+		}
 		if r.Method != "POST" || r.URL.Path != "/sessions/podium/terminals" {
 			t.Errorf("unexpected request %s %s", r.Method, r.URL.Path)
 			http.Error(w, "unexpected", 500)
 			return
 		}
 		q := r.URL.Query()
+		deferred = q.Get("defer_init") == "true"
 		launch = cao.Launch{Provider: q.Get("provider"), Profile: q.Get("agent_profile"), Model: q.Get("model"), WorkingDirectory: q.Get("working_directory")}
-		_, _ = w.Write([]byte(`{"id":"chair","session_name":"podium"}`))
+		_, _ = w.Write([]byte(`{"id":"chair","session_name":"podium","status":"unknown"}`))
 	}))
 	defer server.Close()
 	stepper := CAOStepper{Client: cao.NewClient(server.URL), Session: "podium"}
@@ -458,8 +466,86 @@ func TestAChairCanBeSeatedInTheExistingSession(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if seat.TerminalID != "chair" || launch.Provider != "claude_code" || launch.Profile != "agent" || launch.Model != "model" || launch.WorkingDirectory != "/repo" {
-		t.Fatalf("seat=%+v launch=%+v", seat, launch)
+	if seat.TerminalID != "chair" || launch.Provider != "claude_code" || launch.Profile != "agent" || launch.Model != "model" || launch.WorkingDirectory != "/repo" || !deferred || !checked {
+		t.Fatalf("seat=%+v launch=%+v deferred=%v checked=%v", seat, launch, deferred, checked)
+	}
+}
+
+func TestAnUnidentifiedSeatTimeoutReportsWhetherTheSessionIsReachable(t *testing.T) {
+	for _, reachable := range []bool{true, false} {
+		t.Run(fmt.Sprint(reachable), func(t *testing.T) {
+			client := cao.NewClient("http://cao.invalid")
+			probed := false
+			client.HTTP.Transport = stepperTransport(func(r *http.Request) (*http.Response, error) {
+				if r.Method == "POST" {
+					return nil, context.DeadlineExceeded
+				}
+				probed = true
+				if !reachable {
+					return nil, errors.New("server unavailable")
+				}
+				return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(`{"terminals":[]}`))}, nil
+			})
+			seat, err := (CAOStepper{Client: client, Session: "podium"}).SeatIn(t.Context(), Chair{Provider: "p", Profile: "x"}, "/repo")
+			want := "launch ownership is unconfirmed"
+			if !reachable {
+				want = "server unavailable"
+			}
+			if !probed || seat.TerminalID != "" || !errors.Is(err, context.DeadlineExceeded) || !strings.Contains(err.Error(), want) {
+				t.Fatalf("seat=%+v err=%v probed=%v", seat, err, probed)
+			}
+		})
+	}
+}
+
+func TestDeferredSeatReadinessDoesNotReplaceAWaitingOrInfrastructureFailure(t *testing.T) {
+	for _, terminal := range []cao.Terminal{
+		{ID: "chair", Status: "waiting_user_answer"},
+		{ID: "chair", Status: "error", DeferredInitFailure: &cao.InitFailure{Kind: "provider_init_error", ExceptionType: "TimeoutError", Message: "Shell initialization timed out after 60s"}},
+		{ID: "chair", Status: "error", DeferredInitFailure: &cao.InitFailure{Kind: "provider_init_error", ExceptionType: "TimeoutError", Message: "Codex startup prompt could not be dismissed"}},
+		{ID: "chair", Status: "error", DeferredInitFailure: &cao.InitFailure{Kind: "interrupted_init", Message: "server restarted"}},
+	} {
+		ok, err := seatReady(terminal)
+		var readiness seatReadinessTimeout
+		if ok || err == nil || errors.As(err, &readiness) {
+			t.Fatalf("terminal=%+v ok=%v err=%v", terminal, ok, err)
+		}
+	}
+}
+
+func TestAReadinessDeadlineRequiresAnIdentifiedReachableUnblockedTerminal(t *testing.T) {
+	for _, tc := range []struct {
+		name, screen string
+		unreachable  bool
+		wantTimeout  bool
+	}{
+		{"still initializing", "", false, true},
+		{"permission prompt", "Do you want to proceed?", false, false},
+		{"unreachable", "", true, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				client := cao.NewClient("http://cao.invalid")
+				client.LaunchTimeout = 30 * time.Second
+				start := time.Now()
+				client.HTTP.Transport = stepperTransport(func(r *http.Request) (*http.Response, error) {
+					if tc.unreachable && time.Since(start) >= client.LaunchTimeout {
+						return nil, errors.New("server unavailable")
+					}
+					body := `{"id":"chair","session_name":"podium","status":"unknown"}`
+					if strings.HasSuffix(r.URL.Path, "/output") {
+						data, _ := json.Marshal(map[string]string{"output": tc.screen})
+						body = string(data)
+					}
+					return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(body))}, nil
+				})
+				seat, err := (CAOStepper{Client: client, Session: "podium"}).SeatIn(t.Context(), Chair{Provider: "p", Profile: "x"}, "/repo")
+				var readiness seatReadinessTimeout
+				if seat.TerminalID != "chair" || err == nil || errors.As(err, &readiness) != tc.wantTimeout {
+					t.Fatalf("seat=%+v err=%v", seat, err)
+				}
+			})
+		})
 	}
 }
 

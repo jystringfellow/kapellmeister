@@ -31,7 +31,7 @@ func TestAPreflightChangeKeepsItsLineAndJSONByteForByte(t *testing.T) {
 
 func TestAMidRunSeatFailureDescribesItsLocationAndSavedWork(t *testing.T) {
 	change := SeatChange{Address: "a", BlockedAgent: "one", BlockedProvider: "p", SeatedAgent: "two", SeatedProvider: "q", Reason: "boot failed", Mid: &MidRun{Step: "calls", Round: 1, Turn: 2, Request: 3, SeatFailed: true, MemoryLost: true, Saved: "/tmp/snapshot", Paths: []string{"a.go", "b.go"}, PathsMore: 2}}
-	want := "a: one (p) could not be seated at calls round 1 turn 2 request 3 (boot error: boot failed); two (q) takes the seat; its earlier conversation is lost; partial work saved in /tmp/snapshot (a.go, b.go (+2 more))"
+	want := "a: one (p) could not be seated at calls round 1 turn 2 request 3 (untrusted boot error: boot failed); two (q) takes the seat; its earlier conversation is lost; partial work saved in /tmp/snapshot (a.go, b.go (+2 more))"
 	if got := SeatLines([]SeatChange{change}, nil)[0]; got != want {
 		t.Fatalf("got %q, want %q", got, want)
 	}

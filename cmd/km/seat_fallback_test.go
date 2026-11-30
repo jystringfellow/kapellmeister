@@ -23,20 +23,21 @@ import (
 )
 
 type fallbackCAO struct {
-	stopProvider   string
-	stopBootStatus int
-	stoppedIDs     map[string]bool
-	profileURL     string
-	beforeSeat     func(cao.Launch)
-	fake           playCAO
-	mu             sync.Mutex
-	blocked        map[string]bool
-	pane           string
-	checked        map[string]int
-	launches       []cao.Launch
-	sessions       map[string]string
-	deleted        []string
-	failPodium     bool
+	stopProvider     string
+	stopBootStatus   int
+	readinessFailure bool
+	stoppedIDs       map[string]bool
+	profileURL       string
+	beforeSeat       func(cao.Launch)
+	fake             playCAO
+	mu               sync.Mutex
+	blocked          map[string]bool
+	pane             string
+	checked          map[string]int
+	launches         []cao.Launch
+	sessions         map[string]string
+	deleted          []string
+	failPodium       bool
 }
 
 func (f *fallbackCAO) serve(t *testing.T) *httptest.Server {
@@ -56,7 +57,24 @@ func (f *fallbackCAO) serve(t *testing.T) *httptest.Server {
 			}
 			id := fmt.Sprintf("mid-%d", len(f.sessions))
 			f.sessions[id] = provider
-			json.NewEncoder(w).Encode(cao.Terminal{ID: id, SessionName: "podium"})
+			status := "idle"
+			if f.readinessFailure && provider == f.stopProvider {
+				status = "unknown"
+			}
+			json.NewEncoder(w).Encode(cao.Terminal{ID: id, SessionName: "podium", Status: status})
+			return
+		case f.readinessFailure && r.Method == "GET" && strings.HasPrefix(r.URL.Path, "/terminals/mid-") && !strings.HasSuffix(r.URL.Path, "/output"):
+			f.mu.Lock()
+			id := strings.TrimPrefix(r.URL.Path, "/terminals/")
+			provider := f.sessions[id]
+			f.mu.Unlock()
+			if provider == f.stopProvider {
+				json.NewEncoder(w).Encode(cao.Terminal{ID: id, Status: "error", DeferredInitFailure: &cao.InitFailure{
+					Kind: "provider_init_error", ExceptionType: "TimeoutError", Message: "Codex initialization timed out after 60s",
+				}})
+				return
+			}
+			json.NewEncoder(w).Encode(cao.Terminal{ID: id, Status: "idle"})
 			return
 		case f.stopProvider != "" && r.Method == "GET" && strings.HasPrefix(r.URL.Path, "/sessions/"):
 			f.mu.Lock()
