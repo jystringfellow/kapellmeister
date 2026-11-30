@@ -1,6 +1,6 @@
 [sections.leads.chairs.planner]
 part = "planner"
-agents = ["claude"]
+agents = ["claude", "codex"]
 
 [sections.leads.chairs.implementer]
 part = "implementer"
@@ -16,12 +16,12 @@ agents = ["agy", "claude@large"]
 
 [sections.leads.chairs.gate]
 part = "gate"
-agents = ["claude"]
+agents = ["claude", "codex"]
 
 [sections.leads.chairs.classifier]
 part = "classifier"
-agents = ["claude"]
+agents = ["claude", "codex"]
 
 [sections.leads.chairs.tonmeister]
 part = "tester"
-agents = ["claude"]
+agents = ["claude", "codex"]

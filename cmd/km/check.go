@@ -146,7 +146,7 @@ func checkContent(result *checkResult, label, content, worktree string, stderr i
 		}
 		score = loaded.Score
 	}
-	result.Notes = score.CommitNotes()
+	result.Notes = append(score.CommitNotes(), spec.NativeFallbackWarnings(settings.Defined)...)
 	result.Reason = reason
 	*result.Ready = reason == ""
 	return nil

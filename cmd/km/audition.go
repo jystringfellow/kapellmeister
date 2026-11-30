@@ -47,7 +47,7 @@ func auditionCommand(args []string) error {
 	if err != nil {
 		return err
 	}
-	if err := resolveEnsembleMembers(wt, *name, s.Defined, members); err != nil {
+	if err := resolveEnsembleMembers(wt, *name, s.Defined, members, os.Stdout); err != nil {
 		return err
 	}
 	if len(members) > 0 {
