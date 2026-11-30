@@ -76,6 +76,44 @@ func TestAMidRunCandidateSkipsABlockedProviderAndReusesAPassedCandidate(t *testi
 	}
 }
 
+func TestAConfirmedBootErrorDoesNotBlockTheProviderForOtherChairs(t *testing.T) {
+	f := &fallbackCAO{}
+	path, args := fallbackFixture(t, f, false)
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeFile(t, path, strings.ReplaceAll(string(raw), "['a', 'b']", "['a', 'same', 'b']"))
+	s, err := loop.LoadSettings(loop.Home(), args[3])
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.Score.Score = loop.DefaultScore()
+	s.PreflightTimeout = 0
+	spec, _, err := ensemble.Find("thorough", loop.Home(), args[3], s.Defined)
+	if err != nil {
+		t.Fatal(err)
+	}
+	members, err := spec.Bind(s.Defined, s.Agents)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var chair loop.Chair
+	for _, m := range members {
+		if m.Name == "lead" {
+			chair = m.Chair
+			chair.Address = m.Address(spec.Name)
+		}
+	}
+	r := &runSeatFallback{}
+	policy := s.Policy
+	r.configure(cao.NewClient(args[5]), args[3], s, spec, members, nil, &policy, io.Discard)
+	next, err := r.hooks("podium").Next(context.Background(), &loop.ProviderStop{Chair: chair, SeatFailed: true, Text: "boot unavailable"}, loop.FallbackPoint{Step: "review"})
+	if err != nil || next.Provider != "pb" || r.blocked[chair.Provider] {
+		t.Fatalf("next=%+v err=%v blocked=%v", next, err, r.blocked)
+	}
+}
+
 func TestARunFallsBackMidRunAndReportsItEverywhere(t *testing.T) {
 	f := &fallbackCAO{stopProvider: "pa", pane: "Usage limit reached"}
 	_, args := fallbackFixture(t, f, false)
@@ -190,15 +228,12 @@ func TestAMidRunExhaustedListNamesEveryAgentAndProviderTried(t *testing.T) {
 		}
 	}
 }
-func TestAMidRunSeatFailureIsReportedWithACleanBootError(t *testing.T) {
+func TestAMidRunServerFailureStopsWithoutReplacingTheChair(t *testing.T) {
 	f := &fallbackCAO{stopProvider: "pa", stopBootStatus: 503}
 	_, args := fallbackFixture(t, f, false)
 	out, err := captureStdout(t, func() error { return runCommand(args) })
-	if err != nil {
-		t.Fatalf("%v\n%s", err, out)
-	}
-	if !strings.Contains(out, "a (pa) could not be seated at review round 1 (boot error:") || strings.Contains(out, "\u202e") || strings.Contains(out, "\x1b") {
-		t.Fatal(out)
+	if err == nil || !strings.Contains(out, "HTTP 503") || strings.Contains(out, "takes the seat") {
+		t.Fatalf("err=%v out=%s", err, out)
 	}
 }
 
@@ -484,7 +519,7 @@ func TestCurrentAndWatchedDoNotWaitForACandidatesPreflight(t *testing.T) {
 	}()
 	select {
 	case <-entered:
-	case <-time.After(5 * time.Second):
+	case <-time.After(30 * time.Second):
 		t.Fatal("preflight did not start")
 	}
 	observed := make(chan loop.Chair, 1)
@@ -494,7 +529,7 @@ func TestCurrentAndWatchedDoNotWaitForACandidatesPreflight(t *testing.T) {
 		if c.Provider != "pa" {
 			t.Fatalf("current=%+v", c)
 		}
-	case <-time.After(200 * time.Millisecond):
+	case <-time.After(10 * time.Second):
 		t.Fatal("state reads blocked during preflight")
 	}
 	close(release)

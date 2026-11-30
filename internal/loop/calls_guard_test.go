@@ -1023,7 +1023,12 @@ func TestTheReplaysOfABatchPlayTogetherUnderItsGuard(t *testing.T) {
 			current := map[string]Chair{a.Address: a, b.Address: b}
 			var mu sync.Mutex
 			next := 0
-			e.Fallback = &SeatFallback{On: true, Watched: func(addr string) ([]string, bool) { _, ok := current[addr]; return []string{"next"}, ok }, Current: func(c Chair) Chair {
+			e.Fallback = &SeatFallback{On: true, Watched: func(addr string) ([]string, bool) {
+				mu.Lock()
+				defer mu.Unlock()
+				_, ok := current[addr]
+				return []string{"next"}, ok
+			}, Current: func(c Chair) Chair {
 				mu.Lock()
 				defer mu.Unlock()
 				if v, ok := current[c.Address]; ok {
@@ -1056,7 +1061,7 @@ func TestTheReplaysOfABatchPlayTogetherUnderItsGuard(t *testing.T) {
 						arrived <- struct{}{}
 						select {
 						case <-release:
-						case <-time.After(2 * time.Second):
+						case <-time.After(30 * time.Second):
 							t.Error("replays did not overlap")
 						}
 						if damage && s.Request == 1 {

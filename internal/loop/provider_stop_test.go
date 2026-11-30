@@ -38,10 +38,33 @@ func TestProviderStopsDoNotIncludePermissionRequestsAuthenticationOrAgentProse(t
 		"Please run /login",
 		"Please log out and sign in again",
 		"The documentation now says \"Usage limit reached\".",
+		"Usage limit reached is a phrase the documentation uses.",
+		"Usage limit reached. The test now checks this phrase.",
+		"Usage limit reached\nPlease run /login",
+		"You've reached your policy limit",
+		"You've reached your safety limit",
 	} {
 		if got := FindProviderStop(screen, ""); got != "" {
 			t.Errorf("unexpected provider stop: %q", got)
 		}
+	}
+}
+
+func TestAvailabilityBannerMayHaveALeadingMarkerOrAKnownDisplaySuffix(t *testing.T) {
+	for _, line := range []string{
+		"Usage limit reached ∙ resets 3pm",
+		"You've hit your usage limit. Upgrade to continue.",
+		"⎿ Usage limit reached",
+	} {
+		if got := FindProviderStop(line, ""); got != line {
+			t.Errorf("banner=%q matched=%q", line, got)
+		}
+	}
+}
+
+func TestOverlongAvailabilityLineIsNotAStop(t *testing.T) {
+	if got := FindProviderStop("Usage limit reached ∙ resets "+strings.Repeat("x", 300), ""); got != "" {
+		t.Fatalf("overlong line matched: %q", got)
 	}
 }
 

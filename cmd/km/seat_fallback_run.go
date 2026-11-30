@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"maps"
 	"slices"
 	"strings"
 	"sync"
@@ -124,7 +125,9 @@ func (r *runSeatFallback) next(ctx context.Context, stop *loop.ProviderStop, p l
 		r.mu.Unlock()
 		return loop.Chair{}, fmt.Errorf("unknown chair %s", addr)
 	}
-	r.blocked[stop.Chair.Provider] = true
+	if !stop.SeatFailed {
+		r.blocked[stop.Chair.Provider] = true
+	}
 	original := r.members[index]
 	r.mu.Unlock()
 	if original.Chair.Provider != stop.Chair.Provider {
@@ -156,7 +159,14 @@ func (r *runSeatFallback) next(ctx context.Context, stop *loop.ProviderStop, p l
 		agent := r.later[addr][0]
 		r.later[addr] = r.later[addr][1:]
 		r.mu.Unlock()
-		m, err := seatCandidate(ctx, r.client, r.settings, r.spec, original, agent, r.policy, r.blocked, "this run", r.output)
+		blocked := r.blocked
+		scope := "this run"
+		if stop.SeatFailed {
+			blocked = maps.Clone(r.blocked)
+			blocked[stop.Chair.Provider] = true
+			scope = "this seat selection"
+		}
+		m, err := seatCandidate(ctx, r.client, r.settings, r.spec, original, agent, r.policy, blocked, scope, r.output)
 		provider := m.Chair.Provider
 		if provider == "" {
 			if resolved, resolveErr := r.settings.Defined.ResolveChair(agent); resolveErr == nil {

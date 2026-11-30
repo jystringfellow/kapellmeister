@@ -916,22 +916,17 @@ func (e *Engine) attempt(ctx context.Context, s Step) (StepResult, error) {
 	attemptCtx, cancelAttempt := context.WithCancelCause(ctx)
 	defer cancelAttempt(nil)
 	s.stopCancel = cancelAttempt
-	seated := false
 	if e.fallbackOn(s.Chair) && s.ReuseTerminal == "" {
 		seat, seatErr := e.seatForTurn(ctx, s)
 		if seatErr != nil {
 			if closeUsage != nil {
 				closeUsage()
 			}
-			if ctx.Err() == nil && !requestError(seatErr) {
-				seatErr = &ProviderStop{Chair: chair, Text: cleanText(seatErr.Error()), SeatFailed: true}
-			}
 			rec.Error = seatErr.Error()
 			e.record(rec)
 			return StepResult{TerminalID: seat.TerminalID}, seatErr
 		}
 		s.ReuseTerminal = seat.TerminalID
-		seated = true
 	}
 	finish := e.beginStep(s.Round, ActiveStep{Part: firstSet(s.PartName, e.playingScore().StepPart(s.Name)), Step: s.Name, ChairName: s.ChairName, Chair: s.Chair.Address, Terminal: s.ReuseTerminal, label: s.Label})
 	defer finish()
@@ -945,11 +940,8 @@ func (e *Engine) attempt(ctx context.Context, s Step) (StepResult, error) {
 	if out.TerminalID == "" && e.fallbackOn(chair) {
 		out.TerminalID = s.ReuseTerminal
 	}
-	if stop, ok := context.Cause(attemptCtx).(*ProviderStop); ok && ctx.Err() == nil && !requestError(err) && !errors.Is(err, context.DeadlineExceeded) {
+	if stop, ok := context.Cause(attemptCtx).(*ProviderStop); ok && ctx.Err() == nil && !requestError(err) && !errors.Is(err, context.DeadlineExceeded) && !errors.Is(err, ErrReuseRefused) {
 		err = stop
-	}
-	if seated && errors.Is(err, ErrReuseRefused) && ctx.Err() == nil && !requestError(err) && !errors.Is(err, context.DeadlineExceeded) {
-		err = &ProviderStop{Chair: chair, Text: cleanText(err.Error()), SeatFailed: true}
 	}
 	e.rememberFinishedTerminal(out.TerminalID)
 	finishWatch()

@@ -16,6 +16,10 @@ type reuseRefusedError struct{ error }
 func (e reuseRefusedError) Is(target error) bool { return target == ErrReuseRefused }
 func (e reuseRefusedError) Unwrap() error        { return e.error }
 
+type runRequestError struct{ error }
+
+func (e runRequestError) Unwrap() error { return e.error }
+
 type CAOStepper struct {
 	Session string
 	Client  *cao.Client
@@ -59,6 +63,9 @@ func (c CAOStepper) Run(ctx context.Context, s Step) (StepResult, error) {
 		}
 		if errors.As(err, &herr) && herr.TerminalID != "" {
 			return StepResult{TerminalID: herr.TerminalID}, err
+		}
+		if ctx.Err() == nil {
+			err = runRequestError{err}
 		}
 		return StepResult{}, err
 	}

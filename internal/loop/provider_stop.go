@@ -9,7 +9,16 @@ import (
 	"github.com/charmbracelet/x/ansi"
 )
 
-var providerStopPatterns = regexp.MustCompile(`(?i)^(?:you(['’]ve| have) (hit|reached) your [^.]{0,40}limit|you(['’]re| are) out of usage credits|your org is out of usage|usage limit reached|credit balance is too low|exceeded its copilot budget|individual quota reached|exceeded retry limit, last status: 429)$`)
+var providerStopPatterns = regexp.MustCompile(`(?i)^(?:you(['’]ve| have) (hit|reached) your [^.]{0,40}limit|you(['’]re| are) out of usage credits|your org is out of usage|usage limit reached|credit balance is too low|exceeded its copilot budget|individual quota reached|exceeded retry limit, last status: 429)`)
+var providerStopDisplaySuffix = regexp.MustCompile(`(?i)^(?:[.]|[.][ \t]+upgrade to continue[.]?|[∙·•][ \t]+resets[ \t]+[[:alnum:][:space:]:.,/+()_-]{1,80})$`)
+var providerAccessPrompt = regexp.MustCompile(`(?i)^(?:please run /login|please log out and sign in again|invalid api key|access denied|authentication required|authorization failed)`)
+var providerAccessWording = regexp.MustCompile(`(?i)\b(?:policy|permission|access|authentication|authorization|credentials|safety|denied|refused)\b`)
+
+func providerBannerContent(line string) string {
+	return strings.TrimLeftFunc(line, func(r rune) bool {
+		return unicode.IsSpace(r) || strings.ContainsRune("│┃⎿✗×╰╯", r)
+	})
+}
 
 func FindProviderStop(screen, prompt string) string {
 	screen = ansi.Strip(screen)
@@ -25,16 +34,20 @@ func FindProviderStop(screen, prompt string) string {
 			continue
 		}
 		count++
-		content := strings.TrimFunc(line, func(r rune) bool { return !unicode.IsLetter(r) && !unicode.IsDigit(r) })
-		if content != "" && strings.Contains(prompt, content) {
+		content := providerBannerContent(line)
+		if providerAccessPrompt.MatchString(content) {
+			return ""
+		}
+		if len([]rune(line)) > 160 || providerAccessWording.MatchString(content) {
 			continue
 		}
-		if providerStopPatterns.MatchString(line) {
-			runes := []rune(line)
-			if len(runes) > 300 {
-				runes = runes[:300]
-			}
-			return string(runes)
+		match := providerStopPatterns.FindString(content)
+		if match == "" || strings.Contains(strings.ToLower(prompt), strings.ToLower(match)) {
+			continue
+		}
+		suffix := strings.TrimSpace(content[len(match):])
+		if suffix == "" || providerStopDisplaySuffix.MatchString(suffix) {
+			return line
 		}
 	}
 	return ""

@@ -920,15 +920,22 @@ banner show `seat fallback on` or `seat fallback off`.
 During `km run`, non-native ensemble chairs with later listed agents also fall back when
 an idle, completed or error terminal ends with a recognized provider availability message:
 exhausted usage, rate-limit retries, credits or budget. km reads only the last eight non-empty
-pane lines containing letters or digits, requires a whole-line match, excludes text quoted
+pane lines containing letters or digits, accepts a short availability banner beginning with
+a fixed phrase (with recognised decoration or reset/upgrade suffixes), excludes text quoted
 from the brief, and requires the same message on two blocker polls to end a stuck turn early.
 Processing terminals, terminals waiting for an answer, permission dialogs, rejected credentials,
 ordinary timeouts, missing or refused replies, guard failures and cancellation do not trigger
-fallback. A failed terminal boot also tries the next agent after transient CAO errors receive
-the usual preflight retries or another boot error is retried once; a boot timeout is not retried
-on that provider. CAO HTTP 4xx request failures do not trigger mid-run fallback.
-The availability message wording has not been verified against live provider output;
-formatted or wrapped messages may not match the fixed patterns.
+fallback. CAO server errors during terminal boot receive the usual preflight retries;
+other unclassified boot errors are retried once. Exhausted retries fail the run rather than
+blaming a provider. A timed-out seat call is retried once only if CAO identified the terminal
+and km has ended it; otherwise the original launch may still be running, so the run fails.
+A boot error does not mark a provider blocked for other chairs. CAO request failures and
+server outages do not trigger mid-run fallback.
+No provider availability wording has been verified against live output; formatted or
+wrapped messages may not match. When a real message is observed, update the fixed patterns
+in `internal/loop/provider_stop.go` and add a matching example and near miss to
+`internal/loop/provider_stop_test.go`. Permission, policy and credential messages are not
+availability signals.
 
 The next agent must be available or a permitted `provider:profile[:model]` entry. km reuses a
 passed preflight, skips providers already blocked in the run, and keeps the replacement in the

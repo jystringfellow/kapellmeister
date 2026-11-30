@@ -55,8 +55,13 @@ func (e *Engine) watched(c Chair) ([]string, bool) {
 }
 func (e *Engine) fallbackOn(c Chair) bool { _, ok := e.watched(c); return ok && e.Fallback.On }
 func requestError(err error) bool {
+	var request runRequestError
+	if errors.As(err, &request) {
+		return true
+	}
 	var httpErr *cao.HTTPError
-	return errors.As(err, &httpErr) && httpErr.Status >= http.StatusBadRequest && httpErr.Status < http.StatusInternalServerError
+	return errors.As(err, &httpErr) && httpErr.Status >= http.StatusBadRequest &&
+		(httpErr.Status < http.StatusInternalServerError || httpErr.TerminalID == "")
 }
 
 func (e *Engine) providerFailure(ctx context.Context, s Step, out StepResult, err error) error {
@@ -82,13 +87,23 @@ func (e *Engine) seatForTurn(ctx context.Context, s Step) (Seat, error) {
 		if err == nil {
 			return seat, nil
 		}
-		if seat.TerminalID != "" {
+		hadTerminal := seat.TerminalID != ""
+		if hadTerminal {
 			if releaseErr := e.Stepper.Release(context.WithoutCancel(ctx), seat.TerminalID); releaseErr != nil {
 				return seat, fmt.Errorf("%w; ending terminal: %w", err, releaseErr)
 			}
 			seat.TerminalID = ""
 		}
-		if ctx.Err() != nil || errors.Is(err, context.DeadlineExceeded) || requestError(err) && !transientSeatFailure(err, e.Fallback.Session) {
+		if ctx.Err() != nil {
+			return seat, err
+		}
+		if errors.Is(err, context.DeadlineExceeded) {
+			if hadTerminal && n == 0 {
+				continue
+			}
+			return seat, err
+		}
+		if requestError(err) && !transientSeatFailure(err, e.Fallback.Session) {
 			return seat, err
 		}
 		if !transientSeatFailure(err, e.Fallback.Session) {

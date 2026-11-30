@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -68,7 +69,7 @@ func TestAStoppedTurnReplaysOnTheNextAgentAndKeepsItsSeat(t *testing.T) {
 		t.Fatal("replacement did not persist")
 	}
 }
-func TestASeatCallThatTimesOutFallsBackWithoutRetrying(t *testing.T) {
+func TestASeatCallThatTimesOutStopsWithoutRetryingOrReplacing(t *testing.T) {
 	e, _, s, next := fallbackEngine(t)
 	seats := 0
 	e.Fallback.Seat = func(_ context.Context, c Chair, _ string) (Seat, error) {
@@ -78,23 +79,46 @@ func TestASeatCallThatTimesOutFallsBackWithoutRetrying(t *testing.T) {
 		}
 		return Seat{TerminalID: "watched"}, nil
 	}
-	if _, err := e.replayStep(context.Background(), s, true, false); err != nil {
-		t.Fatal(err)
+	_, err := e.replayStep(context.Background(), s, true, false)
+	if !errors.Is(err, context.DeadlineExceeded) || seats != 1 || *next != 0 {
+		t.Fatalf("err=%v seats=%d next=%d", err, seats, *next)
 	}
-	if seats != 2 || *next != 1 {
-		t.Fatalf("seats=%d next=%d", seats, *next)
+}
+
+func TestASeatCallThatTimesOutWithAnIdentifiedTerminalRetriesOnceAfterRelease(t *testing.T) {
+	e, f, s, next := fallbackEngine(t)
+	seats := 0
+	e.Fallback.Seat = func(_ context.Context, c Chair, _ string) (Seat, error) {
+		seats++
+		if seats == 1 {
+			return Seat{TerminalID: "timed-out"}, context.DeadlineExceeded
+		}
+		if !slices.Contains(f.released, "timed-out") || c.Provider != "first" {
+			t.Fatalf("released=%v provider=%s", f.released, c.Provider)
+		}
+		return Seat{TerminalID: "watched"}, nil
+	}
+	f.errFor = nil
+	f.actions["implement"] = func(s Step) { f.write(s.ReplyPath, "done") }
+	_, err := e.replayStep(context.Background(), s, false, false)
+	if err != nil || seats != 2 || *next != 0 {
+		t.Fatalf("err=%v seats=%d next=%d", err, seats, *next)
 	}
 }
 func TestACAORequestErrorBeforeTheFirstCueDoesNotFallBack(t *testing.T) {
-	e, f, s, next := fallbackEngine(t)
-	f.errFor = func(s Step) error {
-		if s.Chair.Provider == "first" {
-			return reuseRefusedError{&cao.HTTPError{Status: 400, Body: "bad terminal"}}
-		}
-		return nil
-	}
-	if _, err := e.replayStep(context.Background(), s, true, false); err == nil || *next != 0 {
-		t.Fatalf("err=%v replacements=%d", err, *next)
+	for _, err := range []error{&cao.HTTPError{Status: 400, Body: "bad terminal"}, errors.New("request failed")} {
+		t.Run(err.Error(), func(t *testing.T) {
+			e, f, s, next := fallbackEngine(t)
+			f.errFor = func(s Step) error {
+				if s.Chair.Provider == "first" {
+					return reuseRefusedError{err}
+				}
+				return nil
+			}
+			if _, got := e.replayStep(context.Background(), s, true, false); !errors.Is(got, err) || *next != 0 {
+				t.Fatalf("err=%v replacements=%d", got, *next)
+			}
+		})
 	}
 }
 
@@ -631,7 +655,7 @@ func TestAStoppedEditingTurnRestoresHEADBeforeReplaying(t *testing.T) {
 	defer os.RemoveAll(saved)
 }
 
-func TestTransientSeatErrorsUseTheUsualRetriesBeforeFallback(t *testing.T) {
+func TestTransientSeatErrorsUseTheUsualRetriesThenFailWithoutReplacement(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		e, _, s, next := fallbackEngine(t)
 		e.Meter = fallbackUsageMeter{}
@@ -645,7 +669,7 @@ func TestTransientSeatErrorsUseTheUsualRetriesBeforeFallback(t *testing.T) {
 			return Seat{TerminalID: "watched"}, nil
 		}
 		_, err := e.replayStep(context.Background(), s, false, false)
-		if err != nil || *next != 1 || !reflect.DeepEqual(tries, []time.Duration{0, time.Second, 3 * time.Second, 7 * time.Second}) {
+		if err == nil || *next != 0 || !reflect.DeepEqual(tries, []time.Duration{0, time.Second, 3 * time.Second, 7 * time.Second}) {
 			t.Fatalf("err=%v next=%d tries=%v", err, *next, tries)
 		}
 		dec := json.NewDecoder(bytes.NewReader(e.Records.(*bytes.Buffer).Bytes()))
@@ -657,6 +681,21 @@ func TestTransientSeatErrorsUseTheUsualRetriesBeforeFallback(t *testing.T) {
 			t.Fatalf("boot record=%+v", cut)
 		}
 	})
+}
+
+func TestAServerOutageWithNoReportedTerminalDoesNotFallBack(t *testing.T) {
+	e, f, s, next := fallbackEngine(t)
+	fail := &cao.HTTPError{Status: 503, Body: "terminal server unavailable"}
+	f.errFor = func(step Step) error {
+		if step.Chair.Provider == "first" {
+			return fail
+		}
+		return nil
+	}
+	_, err := e.replayStep(context.Background(), s, false, false)
+	if !errors.Is(err, fail) || *next != 0 {
+		t.Fatalf("err=%v replacements=%d", err, *next)
+	}
 }
 
 type interruptedWatcher struct {
@@ -710,7 +749,7 @@ func TestAGuardAfterFallbackNamesTheProviderThatActuallyReplayed(t *testing.T) {
 	}
 }
 
-func TestANonTransientSeatErrorIsRetriedOnceBeforeFallingBack(t *testing.T) {
+func TestAnUnclassifiedSeatErrorIsRetriedOnceWithoutReplacingTheChair(t *testing.T) {
 	e, _, s, next := fallbackEngine(t)
 	tries := 0
 	e.Fallback.Seat = func(_ context.Context, c Chair, _ string) (Seat, error) {
@@ -721,7 +760,7 @@ func TestANonTransientSeatErrorIsRetriedOnceBeforeFallingBack(t *testing.T) {
 		return Seat{TerminalID: "watched"}, nil
 	}
 	_, err := e.replayStep(context.Background(), s, false, false)
-	if err != nil || tries != 2 || *next != 1 {
+	if err == nil || !strings.Contains(err.Error(), "boot failure") || tries != 2 || *next != 0 {
 		t.Fatalf("err=%v tries=%d next=%d", err, tries, *next)
 	}
 }
