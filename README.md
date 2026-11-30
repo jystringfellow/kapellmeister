@@ -923,6 +923,62 @@ the repository wins. `km run -seat-fallback=false` overrides it for one run. Wit
 a BLOCKED chair stops the run and the error names its later agents. `km config` and the run
 banner show `seat fallback on` or `seat fallback off`.
 
+During `km run`, non-native ensemble chairs with later listed agents also fall back when
+an idle, completed or error terminal ends with a recognized provider availability message:
+exhausted usage, rate-limit retries, credits or budget. km reads only the last eight non-empty
+pane lines containing letters or digits, accepts a short availability banner beginning with
+a fixed phrase (with recognised decoration or reset/upgrade suffixes), excludes text quoted
+from the brief, and requires the same message on two blocker polls to end a stuck turn early.
+Processing terminals, terminals waiting for an answer, permission dialogs, rejected credentials,
+ordinary timeouts, missing or refused replies, guard failures and cancellation do not trigger
+fallback. CAO server errors during terminal boot receive the usual preflight retries;
+other unclassified boot errors are retried once. Exhausted retries fail the run rather than
+blaming a provider. A timed-out seat call is retried once only if CAO identified the terminal
+and km has ended it; otherwise the original launch may still be running, so the run fails.
+A boot error does not mark a provider blocked for other chairs. CAO request failures and
+server outages do not trigger mid-run fallback.
+No provider availability wording has been verified against live output; formatted or
+wrapped messages may not match. When a real message is observed, update the fixed patterns
+in `internal/loop/provider_stop.go` and add a matching example and near miss to
+`internal/loop/provider_stop_test.go`. Permission, policy and credential messages are not
+availability signals.
+
+The next agent must be available or a permitted `provider:profile[:model]` entry. km reuses a
+passed preflight, skips providers already blocked in the run, and keeps the replacement in the
+chair for later steps. The chair's tier, timeout and focus stay with the chair, and a listed agent's own `@tier` pin applies to that agent when it takes the seat. Exhaustion names every
+agent tried and its reason. Native chairs keep their current behavior; later non-native agents
+remain refused. With `seat_fallback` off, mid-run fallback is disabled too, and a recognized
+provider refusal names the pane text and later agents with `seat_fallback is off`.
+
+Review, gate, classifier, called chairs and `writes = "reply"` steps replay their inputs under
+their normal worktree guards. Only the stopped chairs replay when an unchanged review batch
+has successful replies. Editing produce steps snapshot before each turn. Before replay, km
+saves partial work in a preserved `km-snapshot-*` directory, reports that directory and changed
+paths, then restores HEAD, index and worktree to the snapshot. If no replacement is found, km
+removes the saved copy and leaves the worktree as it was. Restores before a replay are reported
+as `replayed`. Ignored files are neither saved nor restored. A committing calls lead whose
+HEAD moved fails: replay would require rewriting history. A terminal that cannot be ended also prevents replay.
+
+Every replacement starts with fresh memory. For `memory = "resume"`, progress and the record
+say that the earlier conversation is lost. A replacement calls lead gets the original brief
+and a preamble naming the continuing turn, request index, earlier turn files and accepted
+replies to read. The turn count continues. The earlier lead's unwritten reasoning and anything
+held only in memory are lost. A stopped called chair receives the same request brief and reply
+path, cleared before replay, with its usual per-request guard. In a parallel batch, other
+requests keep running and queued requests on the cut-off chair wait for its replacement. The
+cut-off and waiting requests replay together under the same parallel limit and batch guard;
+if a multi-request batch guard finds a change, no requests replay. A single-request replay uses
+the single-request guard and can replay after restoring a change.
+
+Mid-run progress and `seats changed` identify the step, round, turn or request and both providers,
+for example:
+
+```text
+  seat    review.lead@thorough: copilot (copilot_cli) stopped serving at review round 2 (untrusted text from the agent's pane: Usage limit reached); claude (claude_code) takes the seat
+```
+
+Usage and cost remain with the provider that played each attempt, including a cut-off turn.
+
 Only `km run` substitutes: `km preflight`, `km audition`, `km rehearse`, `km play` and `km tune`
 do not substitute chairs. The audition banner shows the configured run fallback setting and
 states that audition itself does not fall back, even when an alternative passes its
@@ -1066,8 +1122,8 @@ in request order, and one failure does not lose other replies. With `parallel` a
 shows when a turn's requests start and each one's chair, outcome and duration, and the index's
 completion lines carry each duration. With two or more requests and `parallel` above 1, km cannot tell which chair changed the
 worktree, HEAD or run files: it restores the work, names all chairs and fails every request in the
-batch. Set `parallel = 1` for exact attribution. Replies are kept only after their batch passes, so
-km cannot detect one request overwriting or planting another reply in the same batch. Before listing
+batch. For provider stops and replay, see seat fallback above. Set `parallel = 1` for exact
+attribution. Replies are kept only after their batch passes, so km cannot detect one request overwriting or planting another reply in the same batch. Before listing
 successful replies or keeping them, km checks they are still regular files; a missing reply or one
 replaced by a directory or symlink is reported as failed, and other replies and later turns continue.
 
@@ -1558,7 +1614,7 @@ timeout = "60m"                     # each agent step
 reply_grace = "15m"                # longest reply wait after a step or nudge returns
 reply_nudge = "30s"                # wait after a turn ends without its reply file; "0s" nudges at once
 preflight_timeout = "4m"
-seat_fallback = true               # km run tries later ensemble agents when preflight is BLOCKED
+seat_fallback = true               # km run tries later agents at BLOCKED preflight or a mid-run provider stop
 min_free_mb = 1024                  # free disk a run needs, in MiB; 0 turns the check off
 preflight_retry_wait = "20s"        # wait before retrying a check that failed fast; "0s" retries at once
 blocker_poll = "20s"
@@ -2498,7 +2554,8 @@ and totals count the runs that have one as `verify_retried_runs`.
 Native chairs appear in their own part rows with their agent name and unknown cost.
 
 Runs with substituted chairs add `seats changed: N`, counting runs, followed by each run id and
-its substitution, overlap and lost-provider lines under `seats changed`. `km report -json`
+its substitution, overlap and lost-provider lines under `seats changed`. Mid-run substitutions
+include their step, round, turn or request and both providers. `km report -json`
 includes each run's `seats_changed` and `providers_lost` lists, and totals include
 `seats_changed_runs` when nonzero. These lists are written to `current.json` while the run plays
 and `result.json` when it ends. `seats_changed` entries contain `address`, `blocked_agent`,
@@ -2842,8 +2899,8 @@ Use `km wait RUN` to wait for one and receive its final summary and exit status,
 Native chairs show their agent name and identify the model as set by the agent.
 
 `km status -json` includes `seats_changed` and `providers_lost` for runs with substitutions.
-`km wait RUN` repeats the `seats changed` summary; `km wait -json RUN` includes both lists in
-`result`. The MCP `status`, `wait` and `report` tools carry the same lists. Their pane reasons
+`km wait RUN` repeats the `seats changed` summary, including mid-run locations and providers.
+`km wait -json RUN` includes both lists in `result`. The MCP `status`, `wait` and `report` tools carry the same lists. Their pane reasons
 are untrusted text from the agent's pane.
 
 `km status [DIR...]` lists runs that have started and have no `result.json`. With no directory
@@ -2940,7 +2997,7 @@ A worktree recovery adds a `restore` record naming the chair or group, up to ten
 paths with a remaining count, and whether the work was restored. Retried step records have
 `retry: 1`. Progress names the changes and announces the restoration and retry.
 `result.json` keeps a `restores` list with the step, round, chairs, paths and outcome
-(`retried`, `failed`, `request failed` or `restore failed`); foreground summaries and `km wait` show the restoration and retry.
+(`retried`, `replayed`, `failed`, `request failed` or `restore failed`); foreground summaries and `km wait` show the restoration and retry.
 A run-files restore carries `run_files: true`; a batch restore carries `unattributed: true`. A `restore failed` entry also names the directory holding the saved work in `saved`; it is printed as
 work NOT restored and is left out of the report's `restored` count.
 A signal adds an `interrupted` record naming the signal. A signalled test step after gate approval

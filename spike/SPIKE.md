@@ -453,6 +453,20 @@ repo. Chairs: `km-claude` (Haiku 5.5), `km-codex` (GPT-6 Luna), `km-copilot` (Ha
     mismatch and busy-terminal reuse were not observed. Both probe servers were stopped by
     their recorded PIDs, and their isolated tmux servers were taken down.
 
+30. **An explicitly added Codex terminal answers a long first cue through reuse.**
+    Measured on 2026-11-29 with an isolated CAO server, CAO home, km homes and tmux socket
+    created by `scripts/nested-km-env`, from a scratch directory outside the checkout. A local
+    probe profile was installed and compared byte-for-byte with the installed store file.
+    `POST /sessions`, then `POST /sessions/{name}/terminals`, then `POST /terminals/run-step`
+    with that terminal's `reuse_terminal_id` delivered a prompt containing 160 padding lines.
+    The terminal replied `KM_FALLBACK_REUSE_OK`; run-step and the session listing both said
+    `completed`, while the podium was `idle`. With an empty scratch `CODEX_HOME`, the same
+    path timed out after ten seconds. Its raw pane showed Codex browser-sign-in onboarding,
+    not rejected credentials; CAO listed that terminal as `processing`. This does not establish
+    a live credentials-rejected pattern or its distance from the pane's bottom. The provider-stop
+    patterns still rely on CLI strings and regression fixtures. Every probe session was deleted,
+    every server stopped by its recorded PID, and each isolated tmux server was taken down.
+
 ## Implications for the team layer
 
 - km owns the queue of obligations, as decided: a cue is done only when its reply lands in the km

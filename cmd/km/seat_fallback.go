@@ -42,7 +42,13 @@ func memberChecks(m ensemble.Member, score loop.Score, policy *loop.Policy) []lo
 	return loop.UniqueChairs(checks...)
 }
 
-func preflightSeats(ctx context.Context, client *cao.Client, wt string, s loop.Settings, spec ensemble.Spec, members []ensemble.Member, chairs loop.Chairs, policy *loop.Policy, output io.Writer) ([]ensemble.Member, []ensemble.SeatChange, []ensemble.ProvidersLost, error) {
+func preflightSeats(ctx context.Context, client *cao.Client, wt string, s loop.Settings, spec ensemble.Spec, members []ensemble.Member, chairs loop.Chairs, policy *loop.Policy, output io.Writer, states ...*runSeatFallback) ([]ensemble.Member, []ensemble.SeatChange, []ensemble.ProvidersLost, error) {
+	cache := map[[5]string]loop.PreflightResult{}
+	blocked := map[string]bool{}
+	for _, state := range states {
+		state.cache = cache
+		state.blocked = blocked
+	}
 	results, err := checkPreflight(ctx, client, wt, s.PreflightTimeout, s.PreflightRetryWait, defaultChairs(policy, chairs, s.Score.Score)...)
 	if err != nil {
 		return members, nil, nil, err
@@ -69,6 +75,12 @@ func preflightSeats(ctx context.Context, client *cao.Client, wt string, s loop.S
 			return members, nil, nil, preflightFailure(all, s.PreflightTimeout)
 		}
 	}
+	for _, r := range results {
+		cache[loop.ChairConfigKey(r.Chair)] = r
+		if !r.OK && !r.ProfileMissing {
+			blocked[r.Chair.Provider] = true
+		}
+	}
 	if preflightFailure(results, s.PreflightTimeout) == nil {
 		return members, nil, nil, nil
 	}
@@ -77,8 +89,6 @@ func preflightSeats(ctx context.Context, client *cao.Client, wt string, s loop.S
 			cleanup()
 		}
 	}()
-	cache := map[[5]string]loop.PreflightResult{}
-	blocked := map[string]bool{}
 	remember := func(rs []loop.PreflightResult) {
 		for _, r := range rs {
 			cache[loop.ChairConfigKey(r.Chair)] = r
@@ -139,39 +149,15 @@ func preflightSeats(ctx context.Context, client *cao.Client, wt string, s loop.S
 				reject := func(reason string) {
 					p.change.Tried = append(p.change.Tried, ensemble.TriedAgent{Agent: agent, Reason: reason})
 				}
-				if !ensemble.Eligible(agent, s.Agents) {
-					reject("not in [agents] available")
-					continue
-				}
-				original := members[p.index]
-				if original.Chair.NativeAgent != "" {
-					resolved, resolveErr := s.Defined.ResolveChair(agent)
-					if resolveErr == nil && resolved.Provider != "claude_code" {
-						base, _, _ := loop.SplitTier(agent)
-						reject(fmt.Sprintf("%s cannot play native agent %s (only claude_code can)", base, original.Chair.NativeAgent))
-						continue
-					}
-				}
-				m, e := spec.Seat(s.Defined, original.Section, original.Name, agent)
-				if e == nil {
-					m.Chair = m.Chair.WithDefinitionOf(original.Chair)
-					e = checkPin(*policy, m.Part, m.Address(spec.Name), agent, m.Chair)
-				}
+				m, e := seatCandidate(ctx, client, s, spec, members[p.index], agent, policy, blocked, "this preflight", output)
 				if e != nil {
-					reject(e.Error())
-					continue
-				}
-				if blocked[m.Chair.Provider] {
-					reject(fmt.Sprintf("skipped: provider %s was BLOCKED in this preflight", m.Chair.Provider))
-					continue
-				}
-				if e = ensureProfilesTo(ctx, client, policy, memberSteps(m, s.Score.Score, policy), output); e != nil {
 					if ctx.Err() != nil {
 						return members, nil, nil, ctx.Err()
 					}
 					reject(e.Error())
 					continue
 				}
+
 				candidates = append(candidates, candidate{pending: i, agent: agent, member: m})
 				for _, c := range memberChecks(m, s.Score.Score, policy) {
 					if _, ok := cache[loop.ChairConfigKey(c)]; !ok {
@@ -237,4 +223,30 @@ func preflightSeats(ctx context.Context, client *cao.Client, wt string, s loop.S
 	lost := ensemble.LostProviders(members, after)
 	cleanup()
 	return after, changes, lost, nil
+}
+
+func seatCandidate(ctx context.Context, client *cao.Client, s loop.Settings, spec ensemble.Spec, original ensemble.Member, agent string, policy *loop.Policy, blocked map[string]bool, scope string, output io.Writer) (ensemble.Member, error) {
+	if !ensemble.Eligible(agent, s.Agents) {
+		return ensemble.Member{}, fmt.Errorf("not in [agents] available")
+	}
+	if original.Chair.NativeAgent != "" {
+		resolved, err := s.Defined.ResolveChair(agent)
+		if err == nil && resolved.Provider != "claude_code" {
+			base, _, _ := loop.SplitTier(agent)
+			return ensemble.Member{}, fmt.Errorf("%s cannot play native agent %s (only claude_code can)", base, original.Chair.NativeAgent)
+		}
+	}
+	m, err := spec.Seat(s.Defined, original.Section, original.Name, agent)
+	if err == nil {
+		m.Chair = m.Chair.WithDefinitionOf(original.Chair)
+		err = checkPin(*policy, m.Part, m.Address(spec.Name), agent, m.Chair)
+	}
+	if err != nil {
+		return m, err
+	}
+	if blocked[m.Chair.Provider] {
+		return m, fmt.Errorf("skipped: provider %s was BLOCKED in %s", m.Chair.Provider, scope)
+	}
+	err = ensureProfilesTo(ctx, client, policy, memberSteps(m, s.Score.Score, policy), output)
+	return m, err
 }

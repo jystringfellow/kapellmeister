@@ -14,6 +14,7 @@ type callResult struct {
 	index    int
 	err      error
 	duration time.Duration
+	cut      error
 }
 
 func (e *Engine) playCallBatch(ctx context.Context, spec ScoreStep, steps []Step, keys, lines, kept []string, runDir string, snapshot *workSnapshot, head headState, appendIndex func(string), indexErr *error) (string, []string, error) {
@@ -23,52 +24,182 @@ func (e *Engine) playCallBatch(ctx context.Context, spec ScoreStep, steps []Step
 	if *indexErr != nil {
 		return "", kept, *indexErr
 	}
-	for _, step := range steps {
+	final := make([]callResult, len(steps))
+	played := make([]bool, len(steps))
+	pending := make([]int, len(steps))
+	for i := range pending {
+		pending[i] = i
+	}
+	var batchErr error
+	for len(pending) > 0 {
+		roundSteps := make([]Step, len(pending))
+		roundKeys := make([]string, len(pending))
+		for j, i := range pending {
+			roundSteps[j], roundKeys[j] = steps[i], keys[i]
+		}
+		rs, started, held, blocked, reports, nextKept, err := e.playCallRound(ctx, spec, roundSteps, roundKeys, kept, runDir, snapshot, head)
+		kept = nextKept
+		if err != nil {
+			for _, report := range reports {
+				report(false)
+			}
+			batchErr = err
+			for j, i := range pending {
+				if started[j] {
+					steps[i] = roundSteps[j]
+					final[i] = rs[j]
+					played[i] = true
+				} else {
+					final[i].err = err
+				}
+			}
+			break
+		}
+		next := []int{}
+		failed := map[string]error{}
+		for j, i := range pending {
+			if started[j] {
+				steps[i] = roundSteps[j]
+				final[i] = rs[j]
+				played[i] = true
+			}
+		}
+		if !blocked && ctx.Err() == nil {
+			for j, i := range pending {
+				if !started[j] || stopped(rs[j].cut) == nil || !e.fallbackOn(roundSteps[j].Chair) {
+					continue
+				}
+				if err := e.replaceStopped(ctx, &steps[i], rs[j].cut, FallbackPoint{}); err != nil {
+					final[i].err = err
+					failed[keys[i]] = err
+				} else {
+					next = append(next, i)
+				}
+			}
+		}
+		replaying := len(next) > 0 && len(roundSteps) == 1
+		for _, report := range reports {
+			report(replaying)
+		}
+		for j, i := range pending {
+			if !held[j] {
+				continue
+			}
+			if blocked {
+				final[i].err = errors.New("a request in this batch changed the worktree or run files; work restored")
+			} else if err := failed[keys[i]]; err != nil {
+				final[i].err = err
+			} else if ctx.Err() != nil {
+				final[i].err = ctx.Err()
+			} else {
+				next = append(next, i)
+			}
+		}
+		ordered := make([]int, 0, len(next))
+		for _, i := range pending {
+			for _, n := range next {
+				if i == n {
+					ordered = append(ordered, n)
+					break
+				}
+			}
+		}
+		pending = ordered
+	}
+	text := "Replies from the previous turn:\n"
+	for i, step := range steps {
+		r := final[i]
+		line := fmt.Sprintf("turn=%d request=%d part=%s chair=%s", step.Turn, step.Request, step.PartName, firstSet(step.Chair.Address, step.Chair.String()))
+		if r.err != nil {
+			prefix := ""
+			if !played[i] {
+				prefix = "not started: "
+			}
+			line += " failed=" + prefix + cleanText(cancellationReason(ctx, r.err))
+			text += fmt.Sprintf("%s %s failed: %s\n", step.PartName, firstSet(step.Chair.Address, step.Chair.String()), cleanText(r.err.Error()))
+		} else if !played[i] {
+			line += " failed=not started: " + cleanText(cancellationReason(ctx, ctx.Err()))
+		} else {
+			line += " reply=" + step.ReplyPath
+			text += fmt.Sprintf("%s %s reply: %s\n", step.PartName, firstSet(step.Chair.Address, step.Chair.String()), step.ReplyPath)
+		}
+		if played[i] {
+			line += " duration=" + secs(r.duration.Milliseconds()).String()
+		}
+		appendIndex(line)
+	}
+	if batchErr != nil {
+		return "", kept, batchErr
+	}
+	if *indexErr != nil {
+		return "", kept, *indexErr
+	}
+	if ctx.Err() != nil {
+		return "", kept, ctx.Err()
+	}
+	return text, kept, nil
+}
+
+func (e *Engine) playCallRound(ctx context.Context, spec ScoreStep, steps []Step, keys, kept []string, runDir string, snapshot *workSnapshot, head headState) ([]callResult, []bool, []bool, bool, []func(bool), []string, error) {
+	results := make([]callResult, len(steps))
+	started := make([]bool, len(steps))
+	pending := make([]bool, len(steps))
+	held := make([]bool, len(steps))
+	reports := []func(bool){}
+	fail := func(err error) ([]callResult, []bool, []bool, bool, []func(bool), []string, error) {
+		return results, started, held, false, reports, kept, err
+	}
+	failGuard := func(err error) ([]callResult, []bool, []bool, bool, []func(bool), []string, error) {
+		for i := range results {
+			if started[i] {
+				results[i].err = err
+			}
+		}
+		return fail(err)
+	}
+	for i, step := range steps {
+		pending[i] = true
 		if err := e.clearRunPath(step.ReplyPath); err != nil {
-			return "", kept, err
+			return fail(err)
 		}
 	}
 	dirInfo, err := os.Lstat(runDir)
 	if err != nil {
-		return "", kept, err
+		return fail(err)
 	}
 	files, err := e.readRunFiles(kept)
 	if err != nil {
 		if len(steps) == 1 {
-			return "", kept, fmt.Errorf("read km's run files before request %d: %w", steps[0].Request, err)
+			return fail(fmt.Errorf("read km's run files before request %d: %w", steps[0].Request, err))
 		}
-		return "", kept, fmt.Errorf("read km's run files before requests %s: %w", batchRequests(steps), err)
+		return fail(fmt.Errorf("read km's run files before requests %s: %w", batchRequests(steps), err))
 	}
 	noun := "requests"
 	if len(steps) == 1 {
 		noun = "request"
 	}
 	e.progress("  %s turn %d: %d %s, up to %d at once", spec.Name, steps[0].Turn, len(steps), noun, spec.parallel())
-	pending := make([]bool, len(steps))
-	for i := range pending {
-		pending[i] = true
-	}
-	results := make([]callResult, len(steps))
-	started := make([]bool, len(steps))
 	busy := map[string]bool{}
+	stoppedKeys := map[string]bool{}
 	done := make(chan callResult, len(steps))
 	running := 0
 	var startErr error
 	for {
 		if ctx.Err() == nil && startErr == nil {
 			for i, step := range steps {
-				if ctx.Err() != nil {
+				if running >= spec.parallel() || ctx.Err() != nil {
 					break
 				}
-				if running >= spec.parallel() {
-					break
-				}
-				if !pending[i] || busy[keys[i]] {
+				if !pending[i] || busy[keys[i]] || stoppedKeys[keys[i]] {
 					continue
 				}
 				if err := e.clearRunPath(step.ReplyPath); err != nil {
 					startErr = err
 					break
+				}
+				if e.Fallback != nil && e.Fallback.Current != nil {
+					step.Chair = e.Fallback.Current(step.Chair)
+					steps[i] = step
 				}
 				pending[i] = false
 				started[i] = true
@@ -83,7 +214,7 @@ func (e *Engine) playCallBatch(ctx context.Context, spec ScoreStep, steps []Step
 						outcome = "failed"
 					}
 					e.progress("  %s turn %d request %d %s %s: %s in %s", step.Name, step.Turn, step.Request, step.PartName, firstSet(step.Chair.Address, step.Chair.String()), outcome, secs(d.Milliseconds()))
-					done <- callResult{i, err, d}
+					done <- callResult{index: i, err: err, duration: d, cut: err}
 				}(i, step)
 			}
 		}
@@ -94,6 +225,12 @@ func (e *Engine) playCallBatch(ctx context.Context, spec ScoreStep, steps []Step
 		results[r.index] = r
 		busy[keys[r.index]] = false
 		running--
+		if stop := stopped(r.err); stop != nil && stop.ReleaseError == nil && ctx.Err() == nil && e.fallbackOn(steps[r.index].Chair) {
+			stoppedKeys[keys[r.index]] = true
+		}
+	}
+	for i := range pending {
+		held[i] = pending[i] && stoppedKeys[keys[i]]
 	}
 	active := []Step{}
 	for i, step := range steps {
@@ -101,39 +238,48 @@ func (e *Engine) playCallBatch(ctx context.Context, spec ScoreStep, steps []Step
 			active = append(active, step)
 		}
 	}
+	blocked := false
 	if len(active) > 0 {
-		var guardErr error
-		if len(steps) == 1 && len(active) == 1 {
-			results[0].err, guardErr = e.guardRequest(snapshot, head, steps[0], results[0].err)
-		} else if len(active) > 0 {
-			guardErr = e.guardCallBatch(snapshot, head, active, results, started)
+		restoreCount := len(e.restores)
+		if len(steps) == 1 {
+			var report func(bool)
+			results[0].err, report, err = e.guardRequest(snapshot, head, steps[0], results[0].err)
+			if report != nil {
+				reports = append(reports, report)
+			}
+		} else {
+			err = e.guardCallBatch(snapshot, head, active, results, started)
+			blocked = len(e.restores) > restoreCount
 		}
-		if guardErr != nil {
-			return "", kept, guardErr
+		if err != nil {
+			return failGuard(err)
 		}
 		if info, err := os.Lstat(runDir); err != nil || !info.IsDir() || len(steps) > 1 && !os.SameFile(dirInfo, info) {
 			if len(steps) == 1 {
-				return "", kept, e.recordRunDirectoryLost(steps[0])
+				return failGuard(e.recordRunDirectoryLost(steps[0]))
 			}
-			return "", kept, e.batchDirectoryLost(active)
+			return failGuard(e.batchDirectoryLost(active))
 		}
 		changed, err := e.restoreRunFiles(files)
 		if err != nil {
 			if len(steps) == 1 {
-				return "", kept, fmt.Errorf("request %d by %s changed km's run files: %w", steps[0].Request, requestChair(steps[0]), err)
+				return failGuard(fmt.Errorf("request %d by %s changed km's run files: %w", steps[0].Request, requestChair(steps[0]), err))
 			}
-			return "", kept, fmt.Errorf("%s: a request in this batch changed km's run files; km cannot tell which one made the change: %w", batchChairs(active), err)
+			return failGuard(fmt.Errorf("%s: a request in this batch changed km's run files; km cannot tell which one made the change: %w", batchChairs(active), err))
 		}
 		if len(changed) > 0 {
 			if len(steps) == 1 {
-				results[0].err = e.recordRunFilesRestore(steps[0], changed)
+				var report func(bool)
+				results[0].err, report = e.recordRunFilesRestore(steps[0], changed)
+				reports = append(reports, report)
 			} else {
+				blocked = true
 				e.batchRunFilesRestore(active, changed)
 				for i := range results {
 					results[i].err = errors.New("a request in this batch changed km's run files; restored")
 				}
 			}
-		} else {
+		} else if !blocked {
 			for i, step := range steps {
 				if started[i] && results[i].err == nil {
 					if len(steps) > 1 {
@@ -148,38 +294,13 @@ func (e *Engine) playCallBatch(ctx context.Context, spec ScoreStep, steps []Step
 			}
 		}
 	}
-	text := "Replies from the previous turn:\n"
-	for i, step := range steps {
-		r := results[i]
-		line := fmt.Sprintf("turn=%d request=%d part=%s chair=%s", step.Turn, step.Request, step.PartName, firstSet(step.Chair.Address, step.Chair.String()))
-		if !started[i] {
-			reason := ctx.Err()
-			if reason == nil {
-				reason = startErr
-			}
-			line += " failed=not started: " + cleanText(cancellationReason(ctx, reason))
-		} else if r.err != nil {
-			line += " failed=" + cleanText(cancellationReason(ctx, r.err))
-			text += fmt.Sprintf("%s %s failed: %s\n", step.PartName, firstSet(step.Chair.Address, step.Chair.String()), cleanText(r.err.Error()))
-		} else {
-			line += " reply=" + step.ReplyPath
-			text += fmt.Sprintf("%s %s reply: %s\n", step.PartName, firstSet(step.Chair.Address, step.Chair.String()), step.ReplyPath)
-		}
-		if started[i] {
-			line += " duration=" + secs(r.duration.Milliseconds()).String()
-		}
-		appendIndex(line)
-	}
-	if *indexErr != nil {
-		return "", kept, *indexErr
-	}
 	if startErr != nil {
-		return "", kept, startErr
+		return fail(startErr)
 	}
 	if ctx.Err() != nil {
-		return "", kept, ctx.Err()
+		return fail(ctx.Err())
 	}
-	return text, kept, nil
+	return results, started, held, blocked, reports, kept, nil
 }
 
 func batchChairs(steps []Step) string {

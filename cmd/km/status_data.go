@@ -261,7 +261,7 @@ func addStatusData(run *statusRun, recorded reportRun) {
 				chair.Terminal = record.TerminalID
 			}
 			continue
-		case "escalate":
+		case "escalate", "fallback":
 			if chair != nil {
 				chair.Terminal = ""
 				updateStatusBinding(chair, record)

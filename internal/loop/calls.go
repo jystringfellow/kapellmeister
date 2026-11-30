@@ -256,6 +256,15 @@ func (e *Engine) playCalls(ctx context.Context, spec ScoreStep, round int, chair
 			return "", err
 		}
 		lead := Step{LastTurn: turn == spec.Turns, Name: spec.Name, Round: round, Turn: turn, Chair: chair, ReplyPath: path, Prompt: prompt, Check: check}
+		var earlier, accepted []string
+		for _, file := range kept {
+			if strings.Contains(file, ".request-") && !strings.HasSuffix(file, ".brief.md") {
+				accepted = append(accepted, file)
+			} else if strings.Contains(file, ".turn-") && !strings.Contains(file, ".request-") {
+				earlier = append(earlier, file)
+			}
+		}
+		lead.fallbackLead = fmt.Sprintf("You replace the lead of this step, whose provider stopped serving at turn %d. Its unwritten reasoning is lost. Before acting, read the request index %s, the earlier turn files %s and the accepted replies %s.", turn, index, firstSet(strings.Join(earlier, ", "), "none"), firstSet(strings.Join(accepted, ", "), "none"))
 		if spec.Commits {
 			cursor := before.Commit
 			lead.commits = func() []string {
@@ -285,7 +294,7 @@ func (e *Engine) playCalls(ctx context.Context, spec ScoreStep, round int, chair
 				err = errs[0]
 			}
 		} else {
-			_, err = e.step(ctx, lead)
+			_, err = e.replayStep(ctx, lead, true, spec.Commits)
 		}
 		if headErr := e.checkLeadHead(spec, round, turn, before); headErr != nil {
 			return "", headErr
@@ -372,22 +381,64 @@ func (e *Engine) playCalls(ctx context.Context, spec ScoreStep, round int, chair
 					if err != nil {
 						return "", fmt.Errorf("read km's run files before request %d: %w", step.Request, err)
 					}
-					_, reqErr := e.step(ctx, step)
-					reqErr, err = e.guardRequest(snapshot, head, step, reqErr)
-					if err != nil {
-						return "", err
-					}
-					if info, err := os.Lstat(runDir); err != nil || !info.IsDir() {
-						return "", e.recordRunDirectoryLost(step)
-					}
-					changed, err := e.restoreRunFiles(files)
-					if err != nil {
-						return "", fmt.Errorf("request %d by %s changed km's run files: %w", step.Request, requestChair(step), err)
-					}
-					if len(changed) > 0 {
-						reqErr = e.recordRunFilesRestore(step, changed)
-					} else if reqErr == nil {
-						kept = append(kept, step.ReplyPath)
+					var reqErr error
+					for {
+						if e.Fallback != nil && e.Fallback.Current != nil {
+							step.Chair = e.Fallback.Current(step.Chair)
+						}
+						_, reqErr = e.step(ctx, step)
+						cutErr := reqErr
+
+						var reportTree func(bool)
+						reqErr, reportTree, err = e.guardRequest(snapshot, head, step, reqErr)
+						if err != nil {
+							return "", err
+						}
+						if info, err := os.Lstat(runDir); err != nil || !info.IsDir() {
+							if reportTree != nil {
+								reportTree(false)
+							}
+							return "", e.recordRunDirectoryLost(step)
+						}
+						changed, err := e.restoreRunFiles(files)
+						if err != nil {
+							if reportTree != nil {
+								reportTree(false)
+							}
+							return "", fmt.Errorf("request %d by %s changed km's run files: %w", step.Request, requestChair(step), err)
+						}
+						var reportFiles func(bool)
+						if len(changed) > 0 {
+							reqErr, reportFiles = e.recordRunFilesRestore(step, changed)
+						} else if reqErr == nil {
+							kept = append(kept, step.ReplyPath)
+						}
+						if stopped(cutErr) != nil && e.fallbackOn(step.Chair) && ctx.Err() == nil {
+							if nextErr := e.replaceStopped(ctx, &step, cutErr, FallbackPoint{}); nextErr != nil {
+								reqErr = nextErr
+								if reportTree != nil {
+									reportTree(false)
+								}
+								if reportFiles != nil {
+									reportFiles(false)
+								}
+								break
+							}
+							if reportTree != nil {
+								reportTree(true)
+							}
+							if reportFiles != nil {
+								reportFiles(true)
+							}
+							continue
+						}
+						if reportTree != nil {
+							reportTree(false)
+						}
+						if reportFiles != nil {
+							reportFiles(false)
+						}
+						break
 					}
 					line := fmt.Sprintf("turn=%d request=%d part=%s chair=%s", step.Turn, step.Request, step.PartName, firstSet(step.Chair.Address, step.Chair.String()))
 					if reqErr != nil {
@@ -493,10 +544,10 @@ func (e *Engine) restoreRequestChanges(snapshot *workSnapshot, before headState)
 	return after, paths, more, true, restoreErr
 }
 
-func (e *Engine) guardRequest(snapshot *workSnapshot, before headState, step Step, reqErr error) (error, error) {
+func (e *Engine) guardRequest(snapshot *workSnapshot, before headState, step Step, reqErr error) (error, func(bool), error) {
 	after, paths, more, changed, restoreErr := e.restoreRequestChanges(snapshot, before)
 	if !changed {
-		return reqErr, nil
+		return reqErr, nil, nil
 	}
 	chair := step.Chair
 	who := requestChair(step)
@@ -509,17 +560,27 @@ func (e *Engine) guardRequest(snapshot *workSnapshot, before headState, step Ste
 		e.restores = append(e.restores, Restore{Step: step.Name, Round: step.Round, Chairs: []string{who}, Paths: paths, PathsMore: more, Outcome: "restore failed", Saved: snapshot.Dir})
 		restore.Detail = who + ": " + change + "; work not restored; saved in " + snapshot.Dir + "; step failed"
 		e.record(restore)
-		return nil, fmt.Errorf("request %d by %s %s: %w", step.Request, who, change, restoreErr)
+		return nil, nil, fmt.Errorf("request %d by %s %s: %w", step.Request, who, change, restoreErr)
 	}
-	e.restores = append(e.restores, Restore{Step: step.Name, Round: step.Round, Chairs: []string{who}, Paths: paths, PathsMore: more, Outcome: "request failed"})
-	restore.Restored = true
-	restore.Detail = who + ": " + change + "; work restored; request failed"
-	e.record(restore)
-	e.progress("  %s %s: %s; work restored", who, change, strings.Join(paths, ", "))
+	report := func(replayed bool) {
+		outcome := "request failed"
+		if replayed {
+			outcome = "replayed"
+		}
+		e.restores = append(e.restores, Restore{Step: step.Name, Round: step.Round, Chairs: []string{who}, Paths: paths, PathsMore: more, Outcome: outcome})
+		restore.Restored = true
+		detail := "request failed"
+		if replayed {
+			detail = "request replayed"
+		}
+		restore.Detail = who + ": " + change + "; work restored; " + detail
+		e.record(restore)
+		e.progress("  %s %s: %s; work restored", who, change, strings.Join(paths, ", "))
+	}
 	if after != before {
-		return errors.New("moved HEAD; work restored"), nil
+		return errors.New("moved HEAD; work restored"), report, nil
 	}
-	return errors.New("changed the worktree; work restored"), nil
+	return errors.New("changed the worktree; work restored"), report, nil
 }
 
 func requestChair(step Step) string {
@@ -614,15 +675,21 @@ func (e *Engine) recordRunDirectoryLost(step Step) error {
 	return fmt.Errorf("request %d by %s removed or replaced the run directory; nothing restored", step.Request, who)
 }
 
-func (e *Engine) recordRunFilesRestore(step Step, changed []string) error {
+func (e *Engine) recordRunFilesRestore(step Step, changed []string) (error, func(bool)) {
 	chair := step.Chair
 	who := requestChair(step)
 	more := max(0, len(changed)-10)
 	paths := changed[:min(10, len(changed))]
-	e.restores = append(e.restores, Restore{Step: step.Name, Round: step.Round, Chairs: []string{who}, Paths: paths, PathsMore: more, Outcome: "request failed", RunFiles: true})
-	e.record(Record{RunID: e.Config.RunID, Step: "restore", Round: step.Round, Turn: step.Turn, Request: step.Request, RequestedBy: step.RequestedBy, ChairName: step.ChairName, Chair: &chair, Paths: paths, PathsMore: more, Restored: true, Error: "run files modified", Detail: who + ": changed km's run files; restored; request failed"})
-	e.progress("  %s changed km's run files: %s; restored", who, strings.Join(paths, ", "))
-	return errors.New("changed km's run files; restored")
+	report := func(replayed bool) {
+		outcome, detail := "request failed", "request failed"
+		if replayed {
+			outcome, detail = "replayed", "request replayed"
+		}
+		e.restores = append(e.restores, Restore{Step: step.Name, Round: step.Round, Chairs: []string{who}, Paths: paths, PathsMore: more, Outcome: outcome, RunFiles: true})
+		e.record(Record{RunID: e.Config.RunID, Step: "restore", Round: step.Round, Turn: step.Turn, Request: step.Request, RequestedBy: step.RequestedBy, ChairName: step.ChairName, Chair: &chair, Paths: paths, PathsMore: more, Restored: true, Error: "run files modified", Detail: who + ": changed km's run files; restored; " + detail})
+		e.progress("  %s changed km's run files: %s; restored", who, strings.Join(paths, ", "))
+	}
+	return errors.New("changed km's run files; restored"), report
 }
 
 func callsNudge(last, message bool) string {

@@ -16,6 +16,10 @@ type reuseRefusedError struct{ error }
 func (e reuseRefusedError) Is(target error) bool { return target == ErrReuseRefused }
 func (e reuseRefusedError) Unwrap() error        { return e.error }
 
+type runRequestError struct{ error }
+
+func (e runRequestError) Unwrap() error { return e.error }
+
 type CAOStepper struct {
 	Session string
 	Client  *cao.Client
@@ -60,6 +64,9 @@ func (c CAOStepper) Run(ctx context.Context, s Step) (StepResult, error) {
 		if errors.As(err, &herr) && herr.TerminalID != "" {
 			return StepResult{TerminalID: herr.TerminalID}, err
 		}
+		if ctx.Err() == nil {
+			err = runRequestError{err}
+		}
 		return StepResult{}, err
 	}
 	out := StepResult{TerminalID: resp.TerminalID, Status: resp.Status, LastMessage: resp.LastMessage}
@@ -77,7 +84,12 @@ func (c CAOStepper) Run(ctx context.Context, s Step) (StepResult, error) {
 func (c CAOStepper) Release(ctx context.Context, terminalID string) error {
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
-	return c.Client.DeleteTerminal(ctx, terminalID)
+	err := c.Client.DeleteTerminal(ctx, terminalID)
+	var herr *cao.HTTPError
+	if errors.As(err, &herr) && herr.Status == http.StatusNotFound {
+		return nil
+	}
+	return err
 }
 
 func (c CAOStepper) Screen(ctx context.Context, terminalID string) (string, string, error) {
@@ -96,6 +108,25 @@ func (c CAOStepper) Seat(ctx context.Context, name string, chair Chair, dir stri
 		return Seat{}, err
 	}
 	t, err := c.Client.CreateSession(ctx, name, cao.Launch{Provider: chair.Provider, Profile: chair.Profile, Model: chair.Model, WorkingDirectory: dir})
+	var herr *cao.HTTPError
+	if errors.As(err, &herr) && herr.TerminalID != "" {
+		t.ID = herr.TerminalID
+		if info, lookupErr := c.Client.Terminal(ctx, t.ID); lookupErr == nil {
+			t = info
+		}
+	}
+	seat := Seat{TerminalID: t.ID, Session: t.SessionName, Honored: t.ModelHonored}
+	if t.Model != nil {
+		seat.Model = *t.Model
+	}
+	return seat, err
+}
+
+func (c CAOStepper) SeatIn(ctx context.Context, chair Chair, dir string) (Seat, error) {
+	if err := chair.CheckDefinition(dir); err != nil {
+		return Seat{}, err
+	}
+	t, err := c.Client.AddTerminal(ctx, c.Session, cao.Launch{Provider: chair.Provider, Profile: chair.Profile, Model: chair.Model, WorkingDirectory: dir})
 	var herr *cao.HTTPError
 	if errors.As(err, &herr) && herr.TerminalID != "" {
 		t.ID = herr.TerminalID

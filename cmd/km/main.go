@@ -19,6 +19,7 @@ import (
 	"slices"
 	"sort"
 	"strings"
+	"sync"
 	"syscall"
 	"text/tabwriter"
 	"time"
@@ -367,7 +368,7 @@ func runAt(ctx context.Context, args []string, stdout, stderr io.Writer, handle 
 	fs := flag.NewFlagSet("run", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	c := commonFlags(fs)
-	seatFallback := fs.Bool("seat-fallback", true, "try later listed ensemble agents when preflight is BLOCKED (default [run] seat_fallback, else true)")
+	seatFallback := fs.Bool("seat-fallback", true, "try later listed ensemble agents when preflight is BLOCKED or a provider stops serving mid-run (default [run] seat_fallback, else true)")
 	detach := fs.Bool("detach", false, "return a run id and PID while the run continues, with output in its record")
 	detachedLaunch := fs.String("detached-launch", "", "internal detached run hand-off")
 	worktree := fs.String("worktree", "", "use this existing worktree instead of creating one")
@@ -746,10 +747,12 @@ func runAt(ctx context.Context, args []string, stdout, stderr io.Writer, handle 
 			fmt.Fprintln(stderr, "km: writing run state:", err)
 		}
 	}
+	var fallback *runSeatFallback
 	var changes []ensemble.SeatChange
 	var lost []ensemble.ProvidersLost
 	if fallbackSpec.Name != "" {
-		members, changes, lost, err = preflightSeats(ctx, client, wt, s, fallbackSpec, members, chairs, &policy, output)
+		fallback = &runSeatFallback{}
+		members, changes, lost, err = preflightSeats(ctx, client, wt, s, fallbackSpec, members, chairs, &policy, output, fallback)
 	} else {
 		err = preflight(ctx, client, wt, s.PreflightTimeout, s.PreflightRetryWait, defaultChairs(&policy, chairs, s.Score.Score)...)
 	}
@@ -807,7 +810,11 @@ func runAt(ctx context.Context, args []string, stdout, stderr io.Writer, handle 
 			fmt.Fprintf(stderr, "km: deleting session %s: %v\n", podium.SessionName, err)
 		}
 	}()
+	if fallback != nil {
+		fallback.configure(client, wt, s, fallbackSpec, members, changes, &policy, output)
+	}
 	sum, err := runEnsemble(ctx, ensembleRun{
+		SeatFallback: fallback,
 		SeatsChanged: changes, ProvidersLost: lost,
 		Score: s.Score.Score, ScoreFiles: s.Score.Files, Members: members, Agents: s.Defined, CAOURL: client.BaseURL,
 		RunID: runID, StateDir: runDir, Ensemble: *ensembleName, EnsembleSource: source, Why: *why, BaseBranch: baseBranch, Meter: loop.NewLogMeter(),
@@ -1476,6 +1483,7 @@ func firstNonEmpty(values ...string) string {
 }
 
 type ensembleRun struct {
+	SeatFallback   *runSeatFallback
 	SeatsChanged   []ensemble.SeatChange
 	ProvidersLost  []ensemble.ProvidersLost
 	EnsembleSource string
@@ -1674,7 +1682,28 @@ func runEnsemble(ctx context.Context, p ensembleRun) (sum ensembleSummary, runEr
 		}
 	}
 	publish()
+	var stateMu sync.Mutex
+	if p.SeatFallback != nil {
+		session := ""
+		if stepper, ok := p.Stepper.(loop.CAOStepper); ok {
+			session = stepper.Session
+		}
+		eng.Fallback = p.SeatFallback.hooks(session)
+		p.SeatFallback.changed = func(members []ensemble.Member, changes []ensemble.SeatChange, lost []ensemble.ProvidersLost) {
+			stateMu.Lock()
+			defer stateMu.Unlock()
+			p.Members, p.SeatsChanged, p.ProvidersLost = members, changes, lost
+			if chairs, err := ensemble.ChairsFor(p.Score, members); err == nil {
+				p.Config.Chairs = chairs
+			}
+			describeRun(&state, p)
+			state.Updated = time.Now().UTC()
+			publish()
+		}
+	}
 	eng.Playing = func(round int, active []loop.ActiveStep) {
+		stateMu.Lock()
+		defer stateMu.Unlock()
 		state.Round, state.Playing, state.Updated = round, active, time.Now().UTC()
 		publish()
 	}
@@ -2106,6 +2135,9 @@ func printRestores(w io.Writer, restores []loop.Restore) {
 		outcome := "step retried"
 		if r.Outcome == "request failed" {
 			outcome = "request failed"
+		}
+		if r.Outcome == "replayed" {
+			outcome = "replayed on the next agent"
 		}
 		if r.Outcome == "failed" {
 			outcome = "step failed without retry"

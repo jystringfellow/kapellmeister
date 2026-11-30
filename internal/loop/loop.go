@@ -101,33 +101,37 @@ type Chairs struct {
 }
 
 type Step struct {
-	commits       func() []string
-	LastTurn      bool
-	PartName      string
-	Turn          int
-	RequestedBy   string
-	Request       int
-	Check         func(reply, source string) error
-	noNudge       bool
-	NudgedAfter   time.Duration
-	MemoryKey     string
-	Memory        string
-	MemoryReason  string
-	Retry         int
-	ChairName     string
-	Name          string
-	Round         int
-	Chair         Chair
-	Prompt        string
-	Dir           string
-	ReplyPath     string
-	UsageMatch    string
-	KeepTerminal  bool
-	ReuseTerminal string
-	FreshTerminal bool
-	Timeout       time.Duration
-	Label         string
-	Assignment    Assignment
+	stopPrompt     string
+	stopCancel     context.CancelCauseFunc
+	fallbackMemory bool
+	fallbackLead   string
+	commits        func() []string
+	LastTurn       bool
+	PartName       string
+	Turn           int
+	RequestedBy    string
+	Request        int
+	Check          func(reply, source string) error
+	noNudge        bool
+	NudgedAfter    time.Duration
+	MemoryKey      string
+	Memory         string
+	MemoryReason   string
+	Retry          int
+	ChairName      string
+	Name           string
+	Round          int
+	Chair          Chair
+	Prompt         string
+	Dir            string
+	ReplyPath      string
+	UsageMatch     string
+	KeepTerminal   bool
+	ReuseTerminal  string
+	FreshTerminal  bool
+	Timeout        time.Duration
+	Label          string
+	Assignment     Assignment
 }
 
 type StepResult struct {
@@ -331,6 +335,7 @@ type Reseater interface {
 }
 
 type Engine struct {
+	Fallback        *SeatFallback
 	base            string
 	replySources    map[string]string
 	replyScreen     atomic.Bool
@@ -583,6 +588,9 @@ func (e *Engine) playingScore() Score {
 }
 
 func (e *Engine) resolve(name string, chair Chair) (Chair, Assignment) {
+	if e.Fallback != nil && e.Fallback.Current != nil {
+		chair = e.Fallback.Current(chair)
+	}
 	score := e.playingScore()
 	want, bump := "", 0
 	step, ok := score.Step(name)
@@ -674,6 +682,12 @@ func (e *Engine) escalate(round, misses int) {
 }
 
 func (e *Engine) step(ctx context.Context, s Step) (StepResult, error) {
+	if e.Fallback != nil && e.Fallback.Current != nil {
+		s.Chair = e.Fallback.Current(s.Chair)
+	}
+	if s.stopPrompt == "" {
+		s.stopPrompt = s.Prompt
+	}
 	if s.Chair.NativeAgent != "" {
 		end := neverCommitLine
 		if i := strings.Index(s.Prompt, mayCommitLine); i >= 0 && (strings.Index(s.Prompt, end) < 0 || i < strings.Index(s.Prompt, end)) {
@@ -722,6 +736,9 @@ func (e *Engine) step(ctx context.Context, s Step) (StepResult, error) {
 				s.MemoryReason = "declared fresh"
 			}
 		}
+	}
+	if s.fallbackMemory {
+		s.Memory, s.MemoryReason = string(MemoryFresh), "provider fallback: earlier conversation is lost"
 	}
 	out, err := e.attempt(ctx, s)
 	if s.ReuseTerminal != "" && errors.Is(err, ErrReuseRefused) && ctx.Err() == nil && seat != nil {
@@ -777,6 +794,16 @@ func (e *Engine) step(ctx context.Context, s Step) (StepResult, error) {
 		if err == nil {
 			out.Status, out.LastMessage = nudged.Status, nudged.LastMessage
 		}
+	}
+	if stop := stopped(err); stop != nil && out.TerminalID != "" {
+		stop.ReleaseError = e.Stepper.Release(context.WithoutCancel(ctx), out.TerminalID)
+		if seat != nil {
+			e.mu.Lock()
+			seat.terminal = ""
+			seat.busy = false
+			e.mu.Unlock()
+		}
+		return out, err
 	}
 	if seat != nil {
 		e.finishMemory(ctx, s, seat, out, err)
@@ -886,6 +913,21 @@ func (e *Engine) attempt(ctx context.Context, s Step) (StepResult, error) {
 			return StepResult{}, err
 		}
 	}
+	attemptCtx, cancelAttempt := context.WithCancelCause(ctx)
+	defer cancelAttempt(nil)
+	s.stopCancel = cancelAttempt
+	if e.fallbackOn(s.Chair) && s.ReuseTerminal == "" {
+		seat, seatErr := e.seatForTurn(ctx, s)
+		if seatErr != nil {
+			if closeUsage != nil {
+				closeUsage()
+			}
+			rec.Error = seatErr.Error()
+			e.record(rec)
+			return StepResult{TerminalID: seat.TerminalID}, seatErr
+		}
+		s.ReuseTerminal = seat.TerminalID
+	}
 	finish := e.beginStep(s.Round, ActiveStep{Part: firstSet(s.PartName, e.playingScore().StepPart(s.Name)), Step: s.Name, ChairName: s.ChairName, Chair: s.Chair.Address, Terminal: s.ReuseTerminal, label: s.Label})
 	defer finish()
 	var capture replyCapture
@@ -894,7 +936,13 @@ func (e *Engine) attempt(ctx context.Context, s Step) (StepResult, error) {
 	}
 	start := time.Now()
 	finishWatch := e.watchStep(s)
-	out, err := e.Stepper.Run(ctx, s)
+	out, err := e.Stepper.Run(attemptCtx, s)
+	if out.TerminalID == "" && e.fallbackOn(chair) {
+		out.TerminalID = s.ReuseTerminal
+	}
+	if stop, ok := context.Cause(attemptCtx).(*ProviderStop); ok && ctx.Err() == nil && !requestError(err) && !errors.Is(err, context.DeadlineExceeded) && !errors.Is(err, ErrReuseRefused) {
+		err = stop
+	}
 	e.rememberFinishedTerminal(out.TerminalID)
 	finishWatch()
 	rec.DurationMS = time.Since(start).Milliseconds()
@@ -965,10 +1013,13 @@ func (e *Engine) attempt(ctx context.Context, s Step) (StepResult, error) {
 	if err != nil && chair.Reply == ReplyMessage {
 		_ = os.Remove(filepath.Join(e.Config.Worktree, s.ReplyPath))
 	}
+	err = e.providerFailure(ctx, s, out, err)
 	if closeUsage != nil {
 		usage := closeUsage()
-		rec.Usage = &usage
-		out.usage = &usage
+		if stop := stopped(err); stop == nil || !stop.SeatFailed {
+			rec.Usage = &usage
+			out.usage = &usage
+		}
 	}
 	if s.ReuseTerminal != "" && errors.Is(err, ErrReuseRefused) && ctx.Err() == nil && s.MemoryKey != "" && e.playingScore().Index(s.Name) >= 0 {
 		return out, err
@@ -1029,16 +1080,98 @@ func (e *Engine) readOnlyStepsThen(ctx context.Context, steps []Step, then func(
 	}
 	for attempt := 0; attempt < 2; attempt++ {
 		errs := make([]error, len(steps))
-		var wg sync.WaitGroup
-		for i, step := range steps {
-			wg.Go(func() {
-				_, errs[i] = e.step(ctx, step)
-				if errs[i] == nil && then != nil {
-					then(i)
-				}
-			})
+		pending := make([]int, len(steps))
+		for i := range steps {
+			pending[i] = i
 		}
-		wg.Wait()
+		for {
+			var wg sync.WaitGroup
+			for _, i := range pending {
+				if e.Fallback != nil && e.Fallback.Current != nil {
+					steps[i].Chair = e.Fallback.Current(steps[i].Chair)
+				}
+				names[i] = strings.TrimSpace(steps[i].ChairName + " " + steps[i].Chair.String())
+				wg.Go(func() {
+					_, errs[i] = e.step(ctx, steps[i])
+					if errs[i] == nil && then != nil {
+						then(i)
+					}
+				})
+			}
+			wg.Wait()
+			s = steps[0]
+			who = s.Name + " chair " + s.Chair.String()
+			if len(steps) > 1 {
+				who = s.Name + " chairs " + strings.Join(names, ", ")
+			}
+			var cut []int
+			for i, err := range errs {
+				if stopped(err) != nil && e.fallbackOn(steps[i].Chair) {
+					cut = append(cut, i)
+				}
+			}
+			if len(cut) == 0 || ctx.Err() != nil {
+				break
+			}
+			state, stateErr := e.treeState()
+			tree, treeErr := e.currentSnapshotTree(snapshot)
+			unchanged := stateErr == nil && treeErr == nil && state == snapshot.State && tree == snapshot.Tree
+			if !unchanged {
+				head, headErr := e.gitOutput("rev-parse", "HEAD")
+				if headErr != nil {
+					return nil, headErr
+				}
+				if head != snapshot.Head {
+					return nil, fmt.Errorf("%s modified the worktree; HEAD moved", who)
+				}
+			}
+			cutNames := make([]string, 0, len(cut))
+			for _, i := range cut {
+				cutNames = append(cutNames, names[i])
+			}
+			cutChair, cutChairName := steps[cut[0]].Chair, steps[cut[0]].ChairName
+			for _, i := range cut {
+				errs[i] = e.replaceStopped(ctx, &steps[i], errs[i], FallbackPoint{})
+			}
+			if !unchanged && len(cut) != len(steps) {
+				break
+			}
+			if !unchanged {
+				paths, more := []string{"(paths unavailable)"}, 0
+				if treeErr == nil {
+					if p, m, err := e.snapshotPaths(snapshot, tree); err == nil {
+						paths, more = p, m
+					}
+				}
+				suffix := ""
+				if more > 0 {
+					suffix = fmt.Sprintf(" (+%d more)", more)
+				}
+				e.progress("  %s cut off after changing the worktree: %s%s", strings.Join(cutNames, ", "), strings.Join(paths, ", "), suffix)
+				if err := e.restoreSnapshot(snapshot); err != nil {
+					return nil, err
+				}
+				outcome := "failed"
+				for _, i := range cut {
+					if errs[i] == nil {
+						outcome = "replayed"
+						break
+					}
+				}
+				e.restores = append(e.restores, Restore{Step: s.Name, Round: s.Round, Chairs: cutNames, Paths: paths, PathsMore: more, Outcome: outcome})
+				e.record(Record{RunID: e.Config.RunID, Step: "restore", Round: s.Round, ChairName: cutChairName, Chair: &cutChair, Paths: paths, PathsMore: more, TreeChanged: true, Restored: true, Detail: strings.Join(cutNames, ", ") + ": cut-off work restored; " + outcome})
+			}
+			pending = nil
+			for _, i := range cut {
+				if errs[i] == nil {
+					pending = append(pending, i)
+				}
+			}
+			if len(pending) == 0 {
+				break
+			}
+		}
+
 		after, inspectErr := e.treeState()
 		tree, treeErr := e.currentSnapshotTree(snapshot)
 		if inspectErr == nil && treeErr == nil && after == snapshot.State && tree == snapshot.Tree {
@@ -1081,7 +1214,7 @@ func (e *Engine) readOnlyStepsThen(ctx context.Context, steps []Step, then func(
 		} else if attempt > 0 {
 			detail = "work restored; failed after a second change"
 		}
-		e.restores = append(e.restores, Restore{Step: s.Name, Round: s.Round, Chairs: names, Paths: paths, PathsMore: more, Outcome: outcome})
+		e.restores = append(e.restores, Restore{Step: s.Name, Round: s.Round, Chairs: append([]string(nil), names...), Paths: paths, PathsMore: more, Outcome: outcome})
 		chair := s.Chair
 		e.record(Record{RunID: e.Config.RunID, Round: s.Round, Step: "restore", ChairName: s.ChairName, Chair: &chair, Paths: paths, PathsMore: more, Restored: true, Detail: who + ": " + detail})
 		if !canRetry {
@@ -1172,6 +1305,10 @@ func (e *Engine) parallelReplies(ctx context.Context, spec ScoreStep, round int,
 	}
 	var failures []error
 	for i, err := range errs {
+		if e.Fallback != nil && e.Fallback.Current != nil {
+			reviews[i].Chair = e.Fallback.Current(reviews[i].Chair)
+			steps[i].Chair = e.Fallback.Current(steps[i].Chair)
+		}
 		if err == nil {
 			continue
 		}
@@ -1253,10 +1390,10 @@ func (e *Engine) verdict(ctx context.Context, round int, subject, path, chairNam
 
 func (e *Engine) classify(ctx context.Context, round int, subject, path, chairName string) (string, error) {
 	verdictPath := strings.TrimSuffix(path, filepath.Ext(path)) + ".verdict"
-	out, err := e.step(ctx, Step{
+	out, err := e.replayStep(ctx, Step{
 		Name: "classify-" + subject, Round: round, Chair: e.classifierChair(), ChairName: chairName,
 		Prompt: e.classifyBrief(subject, path, verdictPath), ReplyPath: verdictPath,
-	})
+	}, false, false)
 	if err != nil {
 		return "", err
 	}
