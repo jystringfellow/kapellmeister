@@ -937,8 +937,10 @@ blaming a provider. A timed-out seat call is retried once only if CAO identified
 and km has ended it; otherwise the original launch may still be running, so the run fails.
 A boot error does not mark a provider blocked for other chairs. CAO request failures and
 server outages do not trigger mid-run fallback.
-No provider availability wording has been verified against live output; formatted or
-wrapped messages may not match. When a real message is observed, update the fixed patterns
+No provider availability wording has been verified against live output. The added display
+markers, five-hour and weekly limit banners, reset sentence, two-line banner and structured
+429 rate-limit example are synthetic, unconfirmed test cases; other formatted or wrapped
+messages may not match. When a real message is observed, update the fixed patterns
 in `internal/loop/provider_stop.go` and add a matching example and near miss to
 `internal/loop/provider_stop_test.go`. Permission, policy and credential messages are not
 availability signals.
