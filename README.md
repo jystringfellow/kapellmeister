@@ -486,7 +486,11 @@ verify = "scripts/verify"
 The book keeps km's run records and CAO's database and logs as takes. Add the session
 directories of the agents you use to your own takes if you want token usage to survive the
 sandbox. The kit's `km` argument and its two checksum arguments pin the release. A release opens
-a pull request that bumps all three, and merging it tags the book. The kit in
+a pull request that bumps all three, and merging it tags the book. Both the book kit and
+`.scoring-stage/kits/kapellmeister/kapellmeister.yaml` pin CAO's transitive Python dependencies
+in an inline pip constraints file and verify that a temporary `cao-server` answers HTTP 200 on
+`/health` during sandbox install; regenerate the pinned set with
+`scripts/update-cao-constraints <cao-version>` when bumping `cao`. The kit in
 `.scoring-stage/kits/` is different: it is for working on km itself and builds km from the
 workspace.
 

@@ -1,0 +1,30 @@
+#!/bin/sh
+set -eu
+
+if [ $# -lt 1 ]; then
+	printf 'usage: %s <cao-version> [extra-requirement...]\n' "$0" >&2
+	printf 'example: %s 2.5.4 "opentelemetry-api<1.46"\n' "$0" >&2
+	exit 2
+fi
+
+version=$1
+shift
+
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+
+printf 'cli-agent-orchestrator==%s\n' "$version" >"$work/reqs.in"
+for extra in "$@"; do
+	printf '%s\n' "$extra" >>"$work/reqs.in"
+done
+
+uv pip compile \
+	--universal \
+	--python-version 3.11 \
+	--no-header \
+	--no-annotate \
+	--strip-extras \
+	"$work/reqs.in" \
+	-o "$work/constraints.txt"
+
+cat "$work/constraints.txt"
