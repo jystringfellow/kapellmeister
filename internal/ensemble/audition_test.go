@@ -366,3 +366,19 @@ func TestASilentChairFailsWhenItsCueTimesOutWithNothingOnItsScreen(t *testing.T)
 		}
 	}
 }
+
+func TestAnAuditionCuesAnAntigravityChairInAutoMode(t *testing.T) {
+	fake, client := newFakeCAO(t, map[string]behaviour{
+		"km-agy": {screen: "> Auto mode: edits & safe commands auto-approved (shift+tab to cycle)\n? for shortcuts                                  auto · Claude Sonnet 5.5 · high"},
+	})
+	report, err := audition(client, t.TempDir()).Run(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !report.OK {
+		t.Fatalf("report = %+v, want every chair ok", report)
+	}
+	if term := fake.byProfile("km-agy"); term == nil || len(term.cues) != 1 {
+		t.Fatalf("Antigravity chair did not receive exactly one cue: %+v", term)
+	}
+}
