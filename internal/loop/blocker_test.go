@@ -22,3 +22,19 @@ func TestEveryExistingPromptKindRemainsABlocker(t *testing.T) {
 		})
 	}
 }
+
+func TestAntigravityAutoModePlaceholderIsNotABlocker(t *testing.T) {
+	const placeholder = "> Auto mode: edits & safe commands auto-approved (shift+tab to cycle)"
+	for _, model := range []string{"Gemini 4 Neon", "Claude Sonnet 5.5"} {
+		t.Run(model, func(t *testing.T) {
+			screen := placeholder + "\n? for shortcuts                                  auto · " + model + " · high"
+			if got := FindBlocker(screen); got != "" {
+				t.Errorf("idle screen reported as a blocker: %q", got)
+			}
+			const prompt = "Permission rule Bash(cp*) requires confirmation for this command."
+			if got := FindBlocker(screen + "\n" + prompt); got != prompt {
+				t.Errorf("blocker = %q, want %q", got, prompt)
+			}
+		})
+	}
+}
