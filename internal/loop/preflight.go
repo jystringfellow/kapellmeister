@@ -46,6 +46,8 @@ type PreflightResult struct {
 	Honored         *bool    `json:"model_honored,omitempty"`
 }
 
+const antigravityAutoModePlaceholder = "Auto mode: edits & safe commands auto-approved (shift+tab to cycle)"
+
 var blockerRE = regexp.MustCompile(`(?i)requires confirmation|do you want to proceed|needs review|do you trust|trust (this|all|the)|sign in|log ?in|authenticat|approve|allow .* to`)
 
 func ChairConfigKey(c Chair) [5]string {
@@ -447,7 +449,7 @@ func FindBlocker(screen string) string {
 		}
 	}
 	for _, line := range lines[max(0, len(lines)-blockerLines):] {
-		if blockerRE.MatchString(line) {
+		if blockerRE.MatchString(strings.ReplaceAll(line, antigravityAutoModePlaceholder, "")) {
 			return strings.TrimSpace(line)
 		}
 	}
